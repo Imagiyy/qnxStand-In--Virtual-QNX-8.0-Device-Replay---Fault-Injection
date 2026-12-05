@@ -71,6 +71,7 @@ static pending_queue_t *g_pending_q = NULL;
 static matcher_session_t *g_pending_session = NULL;
 static bool g_pending_has_session = false;
 static bool g_verbose = false;
+static bool g_extra_opens_enodev = false;
 static uint64_t g_reqs_served = 0ULL;
 static uint64_t g_vanishes = 0ULL;
 static uint64_t g_recoveries = 0ULL;
@@ -536,13 +537,18 @@ static int replay_vanish_recover_pulse(message_context_t *ctp, int code,
         g_vanish_timer_armed = false;
     }
     if (!g_stop && g_resmgr_id == -1 && g_dpp != NULL && g_mount_path != NULL) {
+        /* Recovery re-attaches without rewinding sessions; --extra-opens applies. */
         g_resmgr_id = resmgr_attach(g_dpp, &g_resmgr_attr, g_mount_path,
                                     _FTYPE_ANY, 0U,
                                     &g_connect_funcs, &g_io_funcs, &g_attr);
         if (g_resmgr_id != -1) {
             g_recoveries++;
             if (g_verbose) {
-                fprintf(stderr, "standin replay: recovered %s\n", g_mount_path);
+                fprintf(stderr,
+                        "standin replay: recovered %s "
+                        "(sessions=%zu, extra_opens=%s)\n",
+                        g_mount_path, matcher_session_count(g_matcher),
+                        g_extra_opens_enodev ? "enodev" : "reuse");
             }
         } else {
             perror("standin replay: recover resmgr_attach");
@@ -707,6 +713,7 @@ int standin_replay_main(int argc, char **argv) {
         return 2;
     }
 
+    g_extra_opens_enodev = (mcfg.extra_opens == MATCH_EXTRA_ENODEV);
     trace_status_t tst = matcher_load(&g_matcher, trace_path, &mcfg);
     if (tst != TRACE_OK) {
         fprintf(stderr, "standin replay: failed to load trace %s (%d)\n",

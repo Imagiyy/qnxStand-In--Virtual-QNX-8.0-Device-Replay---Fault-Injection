@@ -7,6 +7,7 @@
 #include <devctl.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,10 +76,85 @@ static ssize_t timed_read(int fd, void *buf, size_t nbytes,
     return -1;
 }
 
+static int run_vanish_two_fd(const char *dev_path) {
+    int fd1 = open(dev_path, O_RDWR);
+    int err1 = errno;
+    printf("fd1_open: fd=%d errno=%d (%s)\n", fd1, err1, strerror(err1));
+    if (fd1 < 0) {
+        return 1;
+    }
+
+    int fd2 = open(dev_path, O_RDWR);
+    int err2 = errno;
+    printf("fd2_open: fd=%d errno=%d (%s)\n", fd2, err2, strerror(err2));
+    if (fd2 < 0) {
+        close(fd1);
+        return 1;
+    }
+
+    sensor_sample_t s1[4];
+    errno = 0;
+    ssize_t nr1 = read(fd1, s1, sizeof(s1));
+    int rerr1 = errno;
+    printf("fd1_read1: nr=%zd errno=%d (%s)\n", nr1, rerr1, strerror(rerr1));
+
+    sensor_sample_t s1b[2];
+    errno = 0;
+    ssize_t nr2 = read(fd1, s1b, sizeof(s1b));
+    int rerr2 = errno;
+    printf("fd1_read2: nr=%zd errno=%d (%s)\n", nr2, rerr2, strerror(rerr2));
+
+    sensor_sample_t s2[2];
+    errno = 0;
+    ssize_t nr_fd2 = read(fd2, s2, sizeof(s2));
+    int rerr_fd2 = errno;
+    printf("fd2_read: nr=%zd errno=%d (%s)\n",
+           nr_fd2, rerr_fd2, strerror(rerr_fd2));
+
+    sensor_cfg_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    int dev_info = 0;
+    errno = 0;
+    int dev_rc = devctl(fd2, DCMD_SENSOR_GET_CFG, &cfg, sizeof(cfg), &dev_info);
+    int derr_fd2 = errno;
+    printf("fd2_devctl: rc=%d (%s) errno=%d (%s)\n",
+           dev_rc, strerror(dev_rc), derr_fd2, strerror(derr_fd2));
+
+    close(fd2);
+    close(fd1);
+    return 0;
+}
+
+static int run_probe_read(const char *dev_path) {
+    errno = 0;
+    int fd = open(dev_path, O_RDONLY);
+    int open_err = errno;
+    printf("probe_open: fd=%d errno=%d (%s)\n",
+           fd, open_err, strerror(open_err));
+    if (fd < 0) {
+        return 1;
+    }
+
+    sensor_sample_t s[1];
+    errno = 0;
+    ssize_t nr = read(fd, s, sizeof(s));
+    int rd_err = errno;
+    printf("probe_read: nr=%zd errno=%d (%s)\n",
+           nr, rd_err, strerror(rd_err));
+    if (nr == (ssize_t)sizeof(s)) {
+        print_samples("probe_sample", s, 1U);
+    }
+
+    close(fd);
+    return (nr == (ssize_t)sizeof(s)) ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     const char *dev_path = SENSOR_PROXY_PATH;
     uint64_t timeout_ns = 0ULL;
     int max_retries = 0;
+    bool vanish_two_fd = false;
+    bool probe_read = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--timeout-ms") == 0 && i + 1 < argc) {
@@ -91,14 +167,26 @@ int main(int argc, char **argv) {
             max_retries = (int)strtol(argv[++i], NULL, 10);
         } else if (strncmp(argv[i], "--retry=", 8U) == 0) {
             max_retries = (int)strtol(argv[i] + 8U, NULL, 10);
+        } else if (strcmp(argv[i], "--vanish-two-fd") == 0) {
+            vanish_two_fd = true;
+        } else if (strcmp(argv[i], "--probe-read") == 0) {
+            probe_read = true;
         } else if (argv[i][0] != '-') {
             dev_path = argv[i];
         } else {
             fprintf(stderr,
-                    "Usage: %s [dev_path] [--timeout-ms N] [--retry N]\n",
+                    "Usage: %s [dev_path] [--timeout-ms N] [--retry N] "
+                    "[--vanish-two-fd] [--probe-read]\n",
                     argv[0]);
             return 2;
         }
+    }
+
+    if (vanish_two_fd) {
+        return run_vanish_two_fd(dev_path);
+    }
+    if (probe_read) {
+        return run_probe_read(dev_path);
     }
 
     int fd1 = open(dev_path, O_RDWR);

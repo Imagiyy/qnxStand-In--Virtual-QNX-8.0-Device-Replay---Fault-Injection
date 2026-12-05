@@ -52,6 +52,8 @@ typedef struct fault_expect {
  *   whose op (and optional dcmd) match, or per-OCB when `ocb:` is specified.
  *   After a HANG (or ERRNO) fault, the matcher session cursor does NOT advance,
  *   and a client retry counts as a new request toward occurrence/every selectors.
+ *   VANISH + recover_after_ms re-attaches the mount path without rewinding
+ *   session allocation; --extra-opens (reuse|enodev) applies after recovery.
  */
 typedef struct fault_match {
     uint8_t          op;
