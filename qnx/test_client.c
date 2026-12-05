@@ -1,0 +1,185 @@
+/*
+ * test_client.c - Deterministic M1 Risk Gate client.
+ * Exercises open, SET_CFG/GET_CFG/PING devctls, write calibration, multi-OCB
+ * interleaved reads, and fresh-fd open+read/devctl sequences.
+ */
+#include <devctl.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "sensor_proto.h"
+
+static void print_cfg(const char *tag, const sensor_cfg_t *cfg) {
+    printf("%s: rate=%u seed=0x%08x mode=%u flags=%u gain=%d offset=%d\n",
+           tag,
+           cfg->sample_rate_hz,
+           cfg->seed,
+           (unsigned)cfg->mode,
+           (unsigned)cfg->flags,
+           cfg->gain_milli,
+           cfg->offset_milli);
+}
+
+static void print_samples(const char *tag, const sensor_sample_t *samples,
+                          size_t count) {
+    for (size_t i = 0U; i < count; i++) {
+        printf("%s[%zu]: seq=%u ch0=%d ch1=%d status=0x%08x\n",
+               tag, i,
+               samples[i].seq,
+               samples[i].ch0_mv,
+               samples[i].ch1_mv,
+               samples[i].status);
+    }
+}
+
+int main(int argc, char **argv) {
+    const char *dev_path = (argc > 1) ? argv[1] : SENSOR_PROXY_PATH;
+
+    int fd1 = open(dev_path, O_RDWR);
+    if (fd1 < 0) {
+        fprintf(stderr, "test_client: open(%s) failed: %s\n",
+                dev_path, strerror(errno));
+        return 1;
+    }
+
+    sensor_cfg_t set_cfg = {
+        .sample_rate_hz = 200U,
+        .seed = 0x12345678U,
+        .mode = SENSOR_MODE_RAMP,
+        .flags = 0U,
+        .gain_milli = 2000,
+        .offset_milli = 50
+    };
+    int dev_info = 0;
+    int rc = devctl(fd1, DCMD_SENSOR_SET_CFG, &set_cfg, sizeof(set_cfg),
+                    &dev_info);
+    if (rc != EOK) {
+        fprintf(stderr, "test_client: DCMD_SENSOR_SET_CFG failed: %s\n",
+                strerror(rc));
+        close(fd1);
+        return 1;
+    }
+    printf("set_cfg: rc=0 info=%d\n", dev_info);
+
+    sensor_cfg_t got_cfg;
+    memset(&got_cfg, 0, sizeof(got_cfg));
+    rc = devctl(fd1, DCMD_SENSOR_GET_CFG, &got_cfg, sizeof(got_cfg), &dev_info);
+    if (rc != EOK) {
+        fprintf(stderr, "test_client: DCMD_SENSOR_GET_CFG failed: %s\n",
+                strerror(rc));
+        close(fd1);
+        return 1;
+    }
+    print_cfg("get_cfg_1", &got_cfg);
+
+    uint32_t ping_val = 0x13572468U;
+    rc = devctl(fd1, DCMD_SENSOR_PING, &ping_val, sizeof(ping_val), &dev_info);
+    if (rc != EOK) {
+        fprintf(stderr, "test_client: DCMD_SENSOR_PING failed: %s\n",
+                strerror(rc));
+        close(fd1);
+        return 1;
+    }
+    printf("ping: info=0x%08x reply=0x%08x\n", (unsigned)dev_info, ping_val);
+
+    sensor_cal_t cal = {
+        .offset_milli = 25,
+        .gain_milli = 1500
+    };
+    ssize_t nw = write(fd1, &cal, sizeof(cal));
+    if (nw != (ssize_t)sizeof(cal)) {
+        fprintf(stderr, "test_client: write(cal) failed: nw=%zd err=%s\n",
+                nw, strerror(errno));
+        close(fd1);
+        return 1;
+    }
+    printf("write_cal: nwritten=%zd\n", nw);
+
+    memset(&got_cfg, 0, sizeof(got_cfg));
+    rc = devctl(fd1, DCMD_SENSOR_GET_CFG, &got_cfg, sizeof(got_cfg), &dev_info);
+    if (rc != EOK) {
+        fprintf(stderr, "test_client: DCMD_SENSOR_GET_CFG(2) failed: %s\n",
+                strerror(rc));
+        close(fd1);
+        return 1;
+    }
+    print_cfg("get_cfg_2", &got_cfg);
+
+    sensor_sample_t s1[4];
+    ssize_t nr = read(fd1, s1, sizeof(s1));
+    if (nr != (ssize_t)sizeof(s1)) {
+        fprintf(stderr, "test_client: read(fd1, 4) failed: nr=%zd err=%s\n",
+                nr, strerror(errno));
+        close(fd1);
+        return 1;
+    }
+    print_samples("fd1_batch1", s1, 4U);
+
+    int fd2 = open(dev_path, O_RDONLY);
+    if (fd2 < 0) {
+        fprintf(stderr, "test_client: open(fd2) failed: %s\n",
+                strerror(errno));
+        close(fd1);
+        return 1;
+    }
+
+    sensor_sample_t s2[2];
+    nr = read(fd2, s2, sizeof(s2));
+    if (nr != (ssize_t)sizeof(s2)) {
+        fprintf(stderr, "test_client: read(fd2, 2) failed: nr=%zd err=%s\n",
+                nr, strerror(errno));
+        close(fd2);
+        close(fd1);
+        return 1;
+    }
+    print_samples("fd2_batch1", s2, 2U);
+
+    sensor_sample_t s1b[2];
+    nr = read(fd1, s1b, sizeof(s1b));
+    if (nr != (ssize_t)sizeof(s1b)) {
+        fprintf(stderr, "test_client: read(fd1, 2) failed: nr=%zd err=%s\n",
+                nr, strerror(errno));
+        close(fd2);
+        close(fd1);
+        return 1;
+    }
+    print_samples("fd1_batch2", s1b, 2U);
+
+    close(fd2);
+    close(fd1);
+
+    /* Fresh fd immediate read + devctl test (combine/connect sequence sanity) */
+    int fd3 = open(dev_path, O_RDONLY);
+    if (fd3 < 0) {
+        fprintf(stderr, "test_client: open(fd3) failed: %s\n",
+                strerror(errno));
+        return 1;
+    }
+    sensor_sample_t s3[1];
+    nr = read(fd3, s3, sizeof(s3));
+    if (nr != (ssize_t)sizeof(s3)) {
+        fprintf(stderr, "test_client: read(fd3, 1) failed: nr=%zd err=%s\n",
+                nr, strerror(errno));
+        close(fd3);
+        return 1;
+    }
+    print_samples("fd3_fresh_read", s3, 1U);
+
+    memset(&got_cfg, 0, sizeof(got_cfg));
+    rc = devctl(fd3, DCMD_SENSOR_GET_CFG, &got_cfg, sizeof(got_cfg), &dev_info);
+    if (rc != EOK) {
+        fprintf(stderr, "test_client: devctl(fd3) failed: %s\n", strerror(rc));
+        close(fd3);
+        return 1;
+    }
+    print_cfg("fd3_fresh_cfg", &got_cfg);
+    close(fd3);
+
+    return 0;
+}
+

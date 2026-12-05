@@ -1,0 +1,78 @@
+# Stand-In Makefile — QNX 8.0 virtual Resource Manager harness
+
+HOST_CC      ?= gcc
+HOST_CFLAGS  := -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined -Iinclude -Icore
+HOST_LDFLAGS := -fsanitize=address,undefined
+
+QCC          ?= qcc
+QCC_TARGET   := -Vgcc_ntox86_64
+QNX_CFLAGS   := $(QCC_TARGET) -Wall -Wextra -Werror -O2 -Iinclude
+QNX_LDFLAGS  := $(QCC_TARGET)
+
+BUILD_HOST   := build/host
+BUILD_QNX    := build/qnx
+
+CORE_SRCS    := $(wildcard core/*.c)
+CORE_OBJS    := $(patsubst core/%.c,$(BUILD_HOST)/%.o,$(CORE_SRCS))
+HOST_TESTS   := $(wildcard tests/host/*.c)
+HOST_BINS    := $(patsubst tests/host/%.c,$(BUILD_HOST)/%,$(HOST_TESTS))
+
+QNX_M1_BINS  := $(BUILD_QNX)/sensor_real $(BUILD_QNX)/standin_proxy $(BUILD_QNX)/test_client
+
+QNX_IP       ?=
+QNX_USER     ?= root
+QNX_PORT     ?= 22
+QNX_DEST     ?= /tmp/
+
+.PHONY: all host test-host qnx deploy clean
+
+all: host
+
+$(BUILD_HOST) $(BUILD_QNX):
+	mkdir -p $@
+
+$(BUILD_HOST)/%.o: core/%.c | $(BUILD_HOST)
+	$(HOST_CC) $(HOST_CFLAGS) -c $< -o $@
+
+$(BUILD_HOST)/%: tests/host/%.c $(CORE_OBJS) | $(BUILD_HOST)
+	$(HOST_CC) $(HOST_CFLAGS) $< $(CORE_OBJS) $(HOST_LDFLAGS) -o $@
+
+host: $(CORE_OBJS) | $(BUILD_HOST)
+	@if [ -z "$(CORE_SRCS)" ]; then \
+		echo "[host] skeleton ready (no core/*.c modules yet)"; \
+	else \
+		echo "[host] built $(words $(CORE_OBJS)) core object(s)"; \
+	fi
+
+test-host: host $(HOST_BINS)
+	@if [ -z "$(HOST_BINS)" ]; then \
+		echo "[test-host] skeleton ready (no tests/host/*.c tests yet)"; \
+	else \
+		for t in $(HOST_BINS); do \
+			echo "[test-host] running $$t"; \
+			$$t || exit 1; \
+		done; \
+	fi
+
+$(BUILD_QNX)/sensor_real: qnx/sensor_real.c include/sensor_proto.h | $(BUILD_QNX)
+	$(QCC) $(QNX_CFLAGS) $< $(QNX_LDFLAGS) -o $@
+
+$(BUILD_QNX)/standin_proxy: qnx/standin_proxy.c | $(BUILD_QNX)
+	$(QCC) $(QNX_CFLAGS) $< $(QNX_LDFLAGS) -o $@
+
+$(BUILD_QNX)/test_client: qnx/test_client.c include/sensor_proto.h | $(BUILD_QNX)
+	$(QCC) $(QNX_CFLAGS) $< $(QNX_LDFLAGS) -o $@
+
+qnx: $(QNX_M1_BINS)
+	@echo "[qnx] built: $(QNX_M1_BINS)"
+
+deploy: qnx
+	@if [ -z "$(QNX_IP)" ]; then \
+		echo "Usage: make deploy QNX_IP=<target-ip>" >&2; \
+		exit 2; \
+	fi
+	scp -P $(QNX_PORT) $(QNX_M1_BINS) $(QNX_USER)@$(QNX_IP):$(QNX_DEST)
+
+clean:
+	rm -rf build
+
