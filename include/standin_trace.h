@@ -58,6 +58,11 @@ typedef struct trace_header {
  *   TRACE_OP_READ   : client's requested nbytes
  *   TRACE_OP_WRITE  : 0 (or xtype; 0 for _IO_XTYPE_NONE)
  *   TRACE_OP_DEVCTL : dcmd
+ *
+ * Per-op meaning of ret (when err == 0; -1 on error):
+ *   TRACE_OP_OPEN / CLOSE : 0 on success
+ *   TRACE_OP_READ / WRITE : byte count transferred
+ *   TRACE_OP_DEVCTL       : devctl return/info value (_io_devctl_reply.ret_val)
  */
 typedef struct trace_record {
     uint32_t total_len;

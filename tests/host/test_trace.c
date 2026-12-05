@@ -157,6 +157,47 @@ static void test_truncated_tail(void) {
     trace_reader_close(r);
 }
 
+static void test_unclosed_stale_record_count(void) {
+    const char *path = "build/host/test_stale_count.bin";
+    uint8_t payload[4] = {0x10, 0x20, 0x30, 0x40};
+
+    trace_writer_t *w = NULL;
+    assert(trace_writer_open(&w, path, 555ULL) == TRACE_OK);
+    for (uint32_t i = 0U; i < 2U; i++) {
+        trace_record_t rec = {
+            .op = TRACE_OP_READ, .seq = i + 1U, .ocb_id = 1U,
+            .flags_or_dcmd = 4U, .ret = 4, .out_len = 4U, .out = payload
+        };
+        assert(trace_writer_append(w, &rec) == TRACE_OK);
+    }
+    assert(trace_writer_close(w) == TRACE_OK);
+
+    /* Zero record_count at offset 20 to simulate unclosed crash after flush */
+    FILE *fp = fopen(path, "r+b");
+    assert(fp != NULL);
+    assert(fseek(fp, (long)TRACE_HEADER_COUNT_OFFSET, SEEK_SET) == 0);
+    uint8_t zero[4] = {0, 0, 0, 0};
+    assert(fwrite(zero, 1U, sizeof(zero), fp) == sizeof(zero));
+    fclose(fp);
+
+    trace_reader_t *r = NULL;
+    trace_header_t hdr;
+    assert(trace_reader_open(&r, path, &hdr) == TRACE_OK);
+    assert(hdr.record_count == 0U);
+
+    trace_record_t got;
+    assert(trace_reader_next(r, &got) == TRACE_OK);
+    assert(got.seq == 1U);
+    trace_record_free(&got);
+
+    assert(trace_reader_next(r, &got) == TRACE_OK);
+    assert(got.seq == 2U);
+    trace_record_free(&got);
+
+    assert(trace_reader_next(r, &got) == TRACE_EOF);
+    trace_reader_close(r);
+}
+
 static void test_corrupt_and_limits(void) {
     uint8_t buf[128];
     trace_record_t rec = {
@@ -208,6 +249,7 @@ int main(void) {
     test_header_codec_and_errors();
     test_roundtrip_all_ops();
     test_truncated_tail();
+    test_unclosed_stale_record_count();
     test_corrupt_and_limits();
     test_dump_json_line();
     printf("test_trace: all tests passed\n");
