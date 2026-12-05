@@ -294,6 +294,17 @@ static void print_replay_usage(void) {
             "[--timing none|recorded|scaled:<factor>] [-v]\n");
 }
 
+static const char *opt_val(int argc, char **argv, int *idx, const char *name) {
+    size_t nlen = strlen(name);
+    if (strcmp(argv[*idx], name) == 0 && (*idx + 1) < argc) {
+        return argv[++(*idx)];
+    }
+    if (strncmp(argv[*idx], name, nlen) == 0 && argv[*idx][nlen] == '=') {
+        return argv[*idx] + nlen + 1U;
+    }
+    return NULL;
+}
+
 int standin_replay_main(int argc, char **argv) {
     const char *trace_path = NULL;
     const char *mount_path = NULL;
@@ -303,70 +314,66 @@ int standin_replay_main(int argc, char **argv) {
     matcher_cfg_t mcfg = matcher_default_cfg();
 
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) {
-            trace_path = argv[++i];
-        } else if (strcmp(argv[i], "--mount") == 0 && i + 1 < argc) {
-            mount_path = argv[++i];
-        } else if (strcmp(argv[i], "--faults") == 0 && i + 1 < argc) {
-            faults_path = argv[++i];
+        const char *val = NULL;
+        if ((val = opt_val(argc, argv, &i, "--trace")) != NULL) {
+            trace_path = val;
+        } else if ((val = opt_val(argc, argv, &i, "--mount")) != NULL) {
+            mount_path = val;
+        } else if ((val = opt_val(argc, argv, &i, "--faults")) != NULL) {
+            faults_path = val;
         } else if (strcmp(argv[i], "--check-faults") == 0) {
             check_faults = true;
-        } else if (strcmp(argv[i], "--eof") == 0 && i + 1 < argc) {
-            const char *v = argv[++i];
-            if (strcmp(v, "wrap") == 0) {
+        } else if ((val = opt_val(argc, argv, &i, "--eof")) != NULL) {
+            if (strcmp(val, "wrap") == 0) {
                 mcfg.eof_policy = MATCH_EOF_WRAP;
-            } else if (strcmp(v, "zero") == 0) {
+            } else if (strcmp(val, "zero") == 0) {
                 mcfg.eof_policy = MATCH_EOF_ZERO;
-            } else if (strcmp(v, "error") == 0) {
+            } else if (strcmp(val, "error") == 0) {
                 mcfg.eof_policy = MATCH_EOF_ERROR;
             } else {
                 print_replay_usage();
                 return 2;
             }
-        } else if (strcmp(argv[i], "--match") == 0 && i + 1 < argc) {
-            const char *v = argv[++i];
-            if (strcmp(v, "relaxed") == 0) {
+        } else if ((val = opt_val(argc, argv, &i, "--match")) != NULL) {
+            if (strcmp(val, "relaxed") == 0) {
                 mcfg.match_mode = MATCH_MODE_RELAXED;
-            } else if (strcmp(v, "strict") == 0) {
+            } else if (strcmp(val, "strict") == 0) {
                 mcfg.match_mode = MATCH_MODE_STRICT;
             } else {
                 print_replay_usage();
                 return 2;
             }
-        } else if (strcmp(argv[i], "--extra-opens") == 0 && i + 1 < argc) {
-            const char *v = argv[++i];
-            if (strcmp(v, "reuse") == 0) {
+        } else if ((val = opt_val(argc, argv, &i, "--extra-opens")) != NULL) {
+            if (strcmp(val, "reuse") == 0) {
                 mcfg.extra_opens = MATCH_EXTRA_REUSE;
-            } else if (strcmp(v, "enodev") == 0) {
+            } else if (strcmp(val, "enodev") == 0) {
                 mcfg.extra_opens = MATCH_EXTRA_ENODEV;
             } else {
                 print_replay_usage();
                 return 2;
             }
-        } else if (strcmp(argv[i], "--on-mismatch") == 0 && i + 1 < argc) {
-            const char *v = argv[++i];
-            if (strcmp(v, "default") == 0) {
+        } else if ((val = opt_val(argc, argv, &i, "--on-mismatch")) != NULL) {
+            if (strcmp(val, "default") == 0) {
                 mcfg.on_mismatch = MATCH_MISMATCH_DEFAULT;
-            } else if (strcmp(v, "enosys") == 0) {
+            } else if (strcmp(val, "enosys") == 0) {
                 mcfg.on_mismatch = MATCH_MISMATCH_ENOSYS;
-            } else if (strcmp(v, "einval") == 0) {
+            } else if (strcmp(val, "einval") == 0) {
                 mcfg.on_mismatch = MATCH_MISMATCH_EINVAL;
             } else {
                 print_replay_usage();
                 return 2;
             }
-        } else if (strcmp(argv[i], "--timing") == 0 && i + 1 < argc) {
-            const char *v = argv[++i];
-            if (strcmp(v, "none") == 0 || strcmp(v, "recorded") == 0) {
-                timing_arg = v;
-            } else if (strncmp(v, "scaled:", 7U) == 0 && v[7] != '\0') {
+        } else if ((val = opt_val(argc, argv, &i, "--timing")) != NULL) {
+            if (strcmp(val, "none") == 0 || strcmp(val, "recorded") == 0) {
+                timing_arg = val;
+            } else if (strncmp(val, "scaled:", 7U) == 0 && val[7] != '\0') {
                 char *end = NULL;
-                double factor = strtod(v + 7U, &end);
-                if (end == (v + 7U) || *end != '\0' || factor <= 0.0) {
+                double factor = strtod(val + 7U, &end);
+                if (end == (val + 7U) || *end != '\0' || factor <= 0.0) {
                     print_replay_usage();
                     return 2;
                 }
-                timing_arg = v;
+                timing_arg = val;
             } else {
                 print_replay_usage();
                 return 2;
