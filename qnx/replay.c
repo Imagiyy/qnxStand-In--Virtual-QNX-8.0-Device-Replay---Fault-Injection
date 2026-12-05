@@ -49,6 +49,8 @@ int              pending_arm_delay_iov(pending_queue_t *q, int rcvid,
                                        const void *hdr, size_t hdr_len,
                                        const void *data, size_t data_len,
                                        void *ocb, uint32_t delay_ms);
+int              pending_park_hang(pending_queue_t *q, int rcvid, uint8_t op,
+                                   void *ocb);
 int              pending_handle_pulse(pending_queue_t *q, uint64_t id);
 bool             pending_handle_unblock(pending_queue_t *q, int rcvid);
 void             pending_drain_shutdown(pending_queue_t *q);
@@ -201,6 +203,14 @@ static int replay_io_read(resmgr_context_t *ctp, io_read_t *msg,
         if (fdec.triggered && fdec.action == FAULT_ACT_ERRNO) {
             return _RESMGR_ERRNO(fdec.err_value);
         }
+        if (fdec.triggered && fdec.action == FAULT_ACT_HANG &&
+            g_pending_q != NULL) {
+            if (pending_park_hang(g_pending_q, (int)ctp->rcvid, TRACE_OP_READ,
+                                  ocb) == 0) {
+                return _RESMGR_NOREPLY;
+            }
+            return _RESMGR_ERRNO(ENOMEM);
+        }
     }
 
     matcher_decision_t dec;
@@ -290,6 +300,14 @@ static int replay_io_write(resmgr_context_t *ctp, io_write_t *msg,
         if (fdec.triggered && fdec.action == FAULT_ACT_ERRNO) {
             return _RESMGR_ERRNO(fdec.err_value);
         }
+        if (fdec.triggered && fdec.action == FAULT_ACT_HANG &&
+            g_pending_q != NULL) {
+            if (pending_park_hang(g_pending_q, (int)ctp->rcvid, TRACE_OP_WRITE,
+                                  ocb) == 0) {
+                return _RESMGR_NOREPLY;
+            }
+            return _RESMGR_ERRNO(ENOMEM);
+        }
     }
 
     matcher_decision_t dec;
@@ -357,6 +375,14 @@ static int replay_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
                         matcher_session_id(ocb->session), &fdec);
         if (fdec.triggered && fdec.action == FAULT_ACT_ERRNO) {
             return _RESMGR_ERRNO(fdec.err_value);
+        }
+        if (fdec.triggered && fdec.action == FAULT_ACT_HANG &&
+            g_pending_q != NULL) {
+            if (pending_park_hang(g_pending_q, (int)ctp->rcvid, TRACE_OP_DEVCTL,
+                                  ocb) == 0) {
+                return _RESMGR_NOREPLY;
+            }
+            return _RESMGR_ERRNO(ENOMEM);
         }
     }
 
@@ -574,7 +600,7 @@ int standin_replay_main(int argc, char **argv) {
             return 1;
         }
         fprintf(stderr,
-                "standin replay: faults loaded (%s, b2: errno+corrupt+delay active)\n",
+                "standin replay: faults loaded (%s, b3: errno+corrupt+delay+hang active)\n",
                 fcfg.scenario);
     }
     if (strcmp(timing_arg, "none") != 0) {

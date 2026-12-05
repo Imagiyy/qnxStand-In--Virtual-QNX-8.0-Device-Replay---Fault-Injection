@@ -1,7 +1,8 @@
 /*
- * test_client.c - Deterministic M1 Risk Gate client.
+ * test_client.c - Deterministic M1/M5 Risk Gate client.
  * Exercises open, SET_CFG/GET_CFG/PING devctls, write calibration, multi-OCB
- * interleaved reads, and fresh-fd open+read/devctl sequences.
+ * interleaved reads, fresh-fd open+read/devctl sequences, and optional
+ * --timeout-ms N read TimerTimeout wrapper.
  */
 #include <devctl.h>
 #include <errno.h>
@@ -10,6 +11,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/neutrino.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "sensor_proto.h"
@@ -37,8 +40,43 @@ static void print_samples(const char *tag, const sensor_sample_t *samples,
     }
 }
 
+static ssize_t timed_read(int fd, void *buf, size_t nbytes,
+                          uint64_t timeout_ns, int *out_err) {
+    if (timeout_ns > 0ULL) {
+        struct sigevent ev;
+        SIGEV_UNBLOCK_INIT(&ev);
+        (void)TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_REPLY,
+                           &ev, &timeout_ns, NULL);
+    }
+    ssize_t nr = read(fd, buf, nbytes);
+    int rd_err = errno;
+    if (timeout_ns > 0ULL) {
+        (void)TimerTimeout(CLOCK_MONOTONIC, 0U, NULL, NULL, NULL);
+    }
+    if (out_err != NULL) {
+        *out_err = rd_err;
+    }
+    return nr;
+}
+
 int main(int argc, char **argv) {
-    const char *dev_path = (argc > 1) ? argv[1] : SENSOR_PROXY_PATH;
+    const char *dev_path = SENSOR_PROXY_PATH;
+    uint64_t timeout_ns = 0ULL;
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--timeout-ms") == 0 && i + 1 < argc) {
+            unsigned long ms = strtoul(argv[++i], NULL, 10);
+            timeout_ns = (uint64_t)ms * 1000000ULL;
+        } else if (strncmp(argv[i], "--timeout-ms=", 13U) == 0) {
+            unsigned long ms = strtoul(argv[i] + 13U, NULL, 10);
+            timeout_ns = (uint64_t)ms * 1000000ULL;
+        } else if (argv[i][0] != '-') {
+            dev_path = argv[i];
+        } else {
+            fprintf(stderr, "Usage: %s [dev_path] [--timeout-ms N]\n", argv[0]);
+            return 2;
+        }
+    }
 
     int fd1 = open(dev_path, O_RDWR);
     if (fd1 < 0) {
@@ -110,11 +148,12 @@ int main(int argc, char **argv) {
     }
     print_cfg("get_cfg_2", &got_cfg);
 
+    int rd_err = 0;
     sensor_sample_t s1[4];
-    ssize_t nr = read(fd1, s1, sizeof(s1));
+    ssize_t nr = timed_read(fd1, s1, sizeof(s1), timeout_ns, &rd_err);
     if (nr != (ssize_t)sizeof(s1)) {
-        fprintf(stderr, "test_client: read(fd1, 4) failed: nr=%zd err=%s\n",
-                nr, strerror(errno));
+        fprintf(stderr, "test_client: read(fd1, 4) failed: nr=%zd errno=%d (%s)\n",
+                nr, rd_err, strerror(rd_err));
         close(fd1);
         return 1;
     }
@@ -129,10 +168,10 @@ int main(int argc, char **argv) {
     }
 
     sensor_sample_t s2[2];
-    nr = read(fd2, s2, sizeof(s2));
+    nr = timed_read(fd2, s2, sizeof(s2), timeout_ns, &rd_err);
     if (nr != (ssize_t)sizeof(s2)) {
-        fprintf(stderr, "test_client: read(fd2, 2) failed: nr=%zd err=%s\n",
-                nr, strerror(errno));
+        fprintf(stderr, "test_client: read(fd2, 2) failed: nr=%zd errno=%d (%s)\n",
+                nr, rd_err, strerror(rd_err));
         close(fd2);
         close(fd1);
         return 1;
@@ -140,10 +179,10 @@ int main(int argc, char **argv) {
     print_samples("fd2_batch1", s2, 2U);
 
     sensor_sample_t s1b[2];
-    nr = read(fd1, s1b, sizeof(s1b));
+    nr = timed_read(fd1, s1b, sizeof(s1b), timeout_ns, &rd_err);
     if (nr != (ssize_t)sizeof(s1b)) {
-        fprintf(stderr, "test_client: read(fd1, 2) failed: nr=%zd err=%s\n",
-                nr, strerror(errno));
+        fprintf(stderr, "test_client: read(fd1, 2) failed: nr=%zd errno=%d (%s)\n",
+                nr, rd_err, strerror(rd_err));
         close(fd2);
         close(fd1);
         return 1;
@@ -161,10 +200,10 @@ int main(int argc, char **argv) {
         return 1;
     }
     sensor_sample_t s3[1];
-    nr = read(fd3, s3, sizeof(s3));
+    nr = timed_read(fd3, s3, sizeof(s3), timeout_ns, &rd_err);
     if (nr != (ssize_t)sizeof(s3)) {
-        fprintf(stderr, "test_client: read(fd3, 1) failed: nr=%zd err=%s\n",
-                nr, strerror(errno));
+        fprintf(stderr, "test_client: read(fd3, 1) failed: nr=%zd errno=%d (%s)\n",
+                nr, rd_err, strerror(rd_err));
         close(fd3);
         return 1;
     }
@@ -182,4 +221,3 @@ int main(int argc, char **argv) {
 
     return 0;
 }
-
