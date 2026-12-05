@@ -260,6 +260,10 @@ size_t matcher_total_mismatches(const matcher_t *m) {
     return (m != NULL) ? m->mismatches : 0U;
 }
 
+uint32_t matcher_session_id(const matcher_session_t *sess) {
+    return (sess != NULL) ? sess->session_id : 0U;
+}
+
 static void init_decision(matcher_decision_t *dec) {
     memset(dec, 0, sizeof(*dec));
     dec->matched = false;

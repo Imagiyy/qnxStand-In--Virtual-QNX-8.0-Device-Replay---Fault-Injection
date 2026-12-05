@@ -1,9 +1,16 @@
 /*
  * pending.c - Pending request queue for delayed and hung QNX IPC requests.
  *
- * Portable queue & ID-allocation primitives compile on host gcc (-std=c11)
- * for unit testing under ASan/UBSan; QNX timer/pulse/MsgReply/MsgError paths
- * are guarded by __QNXNTO__.
+ * Design rules:
+ * - delay_ms == 0 or any timer_create/timer_settime failure replies
+ *   immediately on the caller path and NEVER parks the request.
+ * - Armed timers are always deleted (timer_delete) before an entry is freed.
+ * - A timer pulse carrying an unknown pending id (already unblocked or
+ *   drained) is ignored and counted in stale_pulses_ignored.
+ *
+ * Portable queue, iov-shape copy, and ID-allocation primitives compile on host
+ * gcc (-std=c11) for unit testing under ASan/UBSan; QNX timer/pulse/MsgReplyv/
+ * MsgError paths are guarded by __QNXNTO__.
  */
 #if !defined(__QNXNTO__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -21,6 +28,14 @@
 #include <sys/dispatch.h>
 #include <sys/iofunc.h>
 #include <sys/neutrino.h>
+#include <unistd.h>
+#else
+typedef struct host_iov {
+    void  *iov_base;
+    size_t iov_len;
+} iov_t;
+#define SETIOV(_iov, _addr, _len) \
+    do { (_iov)->iov_base = (_addr); (_iov)->iov_len = (_len); } while (0)
 #endif
 
 typedef enum pending_kind {
@@ -35,7 +50,11 @@ typedef struct pending_entry {
     uint8_t               op;
     long                  reply_status;
     uint8_t              *reply_buf;
+    size_t                hdr_len;
+    size_t                data_len;
     size_t                nbytes;
+    iov_t                 iov[2];
+    int                   iov_parts;
     void                 *ocb;
 #ifdef __QNXNTO__
     timer_t               timer;
@@ -54,6 +73,7 @@ typedef struct pending_queue {
     uint64_t        delays_completed;
     uint64_t        unblocks_observed;
     uint64_t        drained_on_shutdown;
+    uint64_t        stale_pulses_ignored;
 } pending_queue_t;
 
 int pending_queue_init(pending_queue_t *q, int pulse_coid, int pulse_code) {
@@ -85,33 +105,47 @@ void pending_entry_free(pending_t *e) {
     free(e);
 }
 
-uint64_t pending_enqueue(pending_queue_t *q, int rcvid, pending_kind_t kind,
-                         uint8_t op, long reply_status,
-                         const void *reply_data, size_t nbytes, void *ocb,
-                         pending_t **out_entry) {
+uint64_t pending_enqueue_iov(pending_queue_t *q, int rcvid,
+                             pending_kind_t kind, uint8_t op,
+                             long reply_status,
+                             const void *hdr, size_t hdr_len,
+                             const void *data, size_t data_len,
+                             void *ocb, pending_t **out_entry) {
     if (q == NULL) {
         return 0ULL;
     }
 
+    size_t total = hdr_len + data_len;
     pending_t *e = calloc(1U, sizeof(*e));
     if (e == NULL) {
         return 0ULL;
     }
 
-    if (nbytes > 0U && reply_data != NULL) {
-        e->reply_buf = malloc(nbytes);
+    if (total > 0U) {
+        e->reply_buf = malloc(total);
         if (e->reply_buf == NULL) {
             free(e);
             return 0ULL;
         }
-        memcpy(e->reply_buf, reply_data, nbytes);
+        if (hdr_len > 0U && hdr != NULL) {
+            memcpy(e->reply_buf, hdr, hdr_len);
+            SETIOV(&e->iov[e->iov_parts], e->reply_buf, hdr_len);
+            e->iov_parts++;
+        }
+        if (data_len > 0U && data != NULL) {
+            memcpy(e->reply_buf + hdr_len, data, data_len);
+            SETIOV(&e->iov[e->iov_parts], e->reply_buf + hdr_len, data_len);
+            e->iov_parts++;
+        }
     }
 
     e->rcvid = rcvid;
     e->kind = kind;
     e->op = op;
     e->reply_status = reply_status;
-    e->nbytes = nbytes;
+    e->hdr_len = hdr_len;
+    e->data_len = data_len;
+    e->nbytes = total;
     e->ocb = ocb;
 
     pthread_mutex_lock(&q->lock);
@@ -129,6 +163,14 @@ uint64_t pending_enqueue(pending_queue_t *q, int rcvid, pending_kind_t kind,
         *out_entry = e;
     }
     return id;
+}
+
+uint64_t pending_enqueue(pending_queue_t *q, int rcvid, pending_kind_t kind,
+                         uint8_t op, long reply_status,
+                         const void *reply_data, size_t nbytes, void *ocb,
+                         pending_t **out_entry) {
+    return pending_enqueue_iov(q, rcvid, kind, op, reply_status,
+                               NULL, 0U, reply_data, nbytes, ocb, out_entry);
 }
 
 pending_t *pending_take_by_id(pending_queue_t *q, uint64_t id) {
@@ -197,12 +239,22 @@ pending_t *pending_pop_all_head(pending_queue_t *q) {
 
 #ifdef __QNXNTO__
 
-int pending_arm_delay(pending_queue_t *q, int rcvid, uint8_t op,
-                      long reply_status, const void *reply_data, size_t nbytes,
-                      void *ocb, uint32_t delay_ms) {
+/*
+ * Returns 0 on parked timer, 1 if delay_ms == 0 (caller must reply immediately),
+ * or -1 on timer/enqueue failure (caller must reply immediately; never parked).
+ */
+int pending_arm_delay_iov(pending_queue_t *q, int rcvid, uint8_t op,
+                          long reply_status,
+                          const void *hdr, size_t hdr_len,
+                          const void *data, size_t data_len,
+                          void *ocb, uint32_t delay_ms) {
+    if (delay_ms == 0U) {
+        return 1;
+    }
+
     pending_t *e = NULL;
-    uint64_t id = pending_enqueue(q, rcvid, PENDING_DELAY, op, reply_status,
-                                  reply_data, nbytes, ocb, &e);
+    uint64_t id = pending_enqueue_iov(q, rcvid, PENDING_DELAY, op, reply_status,
+                                      hdr, hdr_len, data, data_len, ocb, &e);
     if (id == 0ULL || e == NULL) {
         return -1;
     }
@@ -221,12 +273,9 @@ int pending_arm_delay(pending_queue_t *q, int rcvid, uint8_t op,
     memset(&its, 0, sizeof(its));
     its.it_value.tv_sec = (time_t)(delay_ms / 1000U);
     its.it_value.tv_nsec = (long)((delay_ms % 1000U) * 1000000UL);
-    if (delay_ms == 0U) {
-        its.it_value.tv_nsec = 1L;
-    }
 
     if (timer_settime(e->timer, 0, &its, NULL) != 0) {
-        timer_delete(e->timer);
+        (void)timer_delete(e->timer);
         pending_t *rem = pending_take_by_id(q, id);
         pending_entry_free(rem != NULL ? rem : e);
         return -1;
@@ -238,22 +287,29 @@ int pending_arm_delay(pending_queue_t *q, int rcvid, uint8_t op,
 
 int pending_park_hang(pending_queue_t *q, int rcvid, uint8_t op, void *ocb) {
     pending_t *e = NULL;
-    uint64_t id = pending_enqueue(q, rcvid, PENDING_HANG, op, 0L,
-                                  NULL, 0U, ocb, &e);
+    uint64_t id = pending_enqueue_iov(q, rcvid, PENDING_HANG, op, 0L,
+                                      NULL, 0U, NULL, 0U, ocb, &e);
     return (id != 0ULL) ? 0 : -1;
 }
 
 int pending_handle_pulse(pending_queue_t *q, uint64_t id) {
     pending_t *e = pending_take_by_id(q, id);
     if (e == NULL) {
-        return 0; /* Already unblocked or drained; ignore stale pulse */
+        q->stale_pulses_ignored++;
+        return 0; /* Unknown/already-handled id; ignore and count */
     }
     if (e->timer_armed) {
         (void)timer_delete(e->timer);
         e->timer_armed = false;
     }
-    int rc = MsgReply((rcvid_t)e->rcvid, e->reply_status,
-                      (e->nbytes > 0U) ? e->reply_buf : NULL, e->nbytes);
+
+    int rc;
+    if (e->iov_parts > 0) {
+        rc = MsgReplyv((rcvid_t)e->rcvid, e->reply_status, e->iov,
+                       (size_t)e->iov_parts);
+    } else {
+        rc = MsgReply((rcvid_t)e->rcvid, e->reply_status, NULL, 0U);
+    }
     q->delays_completed++;
     pending_entry_free(e);
     return (rc == -1) ? -1 : 1;

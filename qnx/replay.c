@@ -20,7 +20,21 @@ typedef struct replay_ocb replay_ocb_t;
 #include <sys/dispatch.h>
 
 #include "fault_cfg.h"
+#include "fault_engine.h"
 #include "matcher.h"
+
+typedef struct fault_glue fault_glue_t;
+fault_glue_t *fault_glue_create(const fault_cfg_t *cfg, bool verbose);
+void          fault_glue_destroy(fault_glue_t *fg);
+void          fault_glue_eval(fault_glue_t *fg, uint8_t op, uint32_t dcmd,
+                              uint32_t ocb_id, fault_decision_t *dec);
+void          fault_glue_apply_corrupt(fault_glue_t *fg,
+                                       const fault_decision_t *dec,
+                                       uint8_t *buf, uint32_t *len_io,
+                                       uint32_t cap);
+void          fault_glue_record_good_read(fault_glue_t *fg, const uint8_t *buf,
+                                          uint32_t len);
+uint32_t      fault_glue_injected_total(const fault_glue_t *fg);
 
 #define UNUSED(x) ((void)(x))
 #define REPLAY_MAX_IO TRACE_MAX_PAYLOAD
@@ -32,6 +46,7 @@ struct replay_ocb {
 };
 
 static matcher_t *g_matcher = NULL;
+static fault_glue_t *g_fault_glue = NULL;
 static matcher_session_t *g_pending_session = NULL;
 static bool g_pending_has_session = false;
 static bool g_verbose = false;
@@ -87,6 +102,16 @@ static int replay_io_open(resmgr_context_t *ctp, io_open_t *msg,
                                     &sess, &dec);
     if (bind_rc != 0) {
         return _RESMGR_ERRNO(dec.err != 0 ? dec.err : ENODEV);
+    }
+
+    if (g_fault_glue != NULL) {
+        fault_decision_t fdec;
+        fault_glue_eval(g_fault_glue, TRACE_OP_OPEN, msg->connect.ioflag,
+                        matcher_session_id(sess), &fdec);
+        if (fdec.triggered && fdec.action == FAULT_ACT_ERRNO) {
+            matcher_session_free(sess);
+            return _RESMGR_ERRNO(fdec.err_value);
+        }
     }
 
     g_pending_session = sess;
@@ -148,6 +173,17 @@ static int replay_io_read(resmgr_context_t *ctp, io_read_t *msg,
                            ? UINT32_MAX
                            : (uint32_t)req_nbytes;
     g_reqs_served++;
+
+    fault_decision_t fdec;
+    memset(&fdec, 0, sizeof(fdec));
+    if (g_fault_glue != NULL) {
+        fault_glue_eval(g_fault_glue, TRACE_OP_READ, req_u32,
+                        matcher_session_id(ocb->session), &fdec);
+        if (fdec.triggered && fdec.action == FAULT_ACT_ERRNO) {
+            return _RESMGR_ERRNO(fdec.err_value);
+        }
+    }
+
     matcher_decision_t dec;
     matcher_match_read(ocb->session, req_u32, &dec);
 
@@ -156,12 +192,21 @@ static int replay_io_read(resmgr_context_t *ctp, io_read_t *msg,
     }
 
     uint32_t give = (dec.nbytes > REPLAY_MAX_IO) ? REPLAY_MAX_IO : dec.nbytes;
+    if (give > 0U && dec.out != NULL) {
+        memcpy(g_reply_buf, dec.out, give);
+    }
+    if (fdec.triggered && fdec.action == FAULT_ACT_CORRUPT) {
+        fault_glue_apply_corrupt(g_fault_glue, &fdec, g_reply_buf, &give,
+                                 REPLAY_MAX_IO);
+    } else if (g_fault_glue != NULL && give > 0U) {
+        fault_glue_record_good_read(g_fault_glue, g_reply_buf, give);
+    }
+
     ocb->hdr.attr->flags |= IOFUNC_ATTR_ATIME;
     _IO_SET_READ_NBYTES(ctp, (long)give);
     if (give == 0U) {
         return _RESMGR_NPARTS(0);
     }
-    memcpy(g_reply_buf, dec.out, give);
     if (g_verbose) {
         fprintf(stderr, "standin replay: read req=%zu -> %u byte(s)\n",
                 req_nbytes, give);
@@ -206,6 +251,15 @@ static int replay_io_write(resmgr_context_t *ctp, io_write_t *msg,
     }
 
     g_reqs_served++;
+    if (g_fault_glue != NULL) {
+        fault_decision_t fdec;
+        fault_glue_eval(g_fault_glue, TRACE_OP_WRITE, 0U,
+                        matcher_session_id(ocb->session), &fdec);
+        if (fdec.triggered && fdec.action == FAULT_ACT_ERRNO) {
+            return _RESMGR_ERRNO(fdec.err_value);
+        }
+    }
+
     matcher_decision_t dec;
     matcher_match_write(ocb->session, g_in_buf, (uint32_t)nbytes, &dec);
     if (dec.err != 0) {
@@ -255,6 +309,16 @@ static int replay_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
     }
 
     g_reqs_served++;
+    fault_decision_t fdec;
+    memset(&fdec, 0, sizeof(fdec));
+    if (g_fault_glue != NULL) {
+        fault_glue_eval(g_fault_glue, TRACE_OP_DEVCTL, (uint32_t)dcmd,
+                        matcher_session_id(ocb->session), &fdec);
+        if (fdec.triggered && fdec.action == FAULT_ACT_ERRNO) {
+            return _RESMGR_ERRNO(fdec.err_value);
+        }
+    }
+
     matcher_decision_t dec;
     matcher_match_devctl(ocb->session, (uint32_t)dcmd,
                          (in_len > 0U) ? g_in_buf : NULL, in_len, &dec);
@@ -270,10 +334,15 @@ static int replay_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
     struct _io_devctl_reply *rep = (struct _io_devctl_reply *)g_reply_buf;
     memset(rep, 0, sizeof(*rep));
     rep->ret_val = dec.ret;
-    rep->nbytes = out_bytes;
     if (out_bytes > 0U && dec.out != NULL) {
         memcpy(g_reply_buf + sizeof(*rep), dec.out, out_bytes);
     }
+    if (fdec.triggered && fdec.action == FAULT_ACT_CORRUPT && out_bytes > 0U) {
+        fault_glue_apply_corrupt(g_fault_glue, &fdec,
+                                 g_reply_buf + sizeof(*rep),
+                                 &out_bytes, REPLAY_MAX_IO);
+    }
+    rep->nbytes = out_bytes;
 
     if (g_verbose) {
         fprintf(stderr,
@@ -421,9 +490,13 @@ int standin_replay_main(int argc, char **argv) {
     }
 
     if (faults_path != NULL) {
+        g_fault_glue = fault_glue_create(&fcfg, g_verbose);
+        if (g_fault_glue == NULL) {
+            fprintf(stderr, "standin replay: out of memory for fault engine\n");
+            return 1;
+        }
         fprintf(stderr,
-                "standin replay: note: --faults parsed (%s), fault injection "
-                "not applied yet (M5)\n",
+                "standin replay: faults loaded (%s, b1: errno+corrupt active)\n",
                 fcfg.scenario);
     }
     if (strcmp(timing_arg, "none") != 0) {
@@ -535,10 +608,13 @@ int standin_replay_main(int argc, char **argv) {
     dispatch_destroy(dpp);
 
     fprintf(stderr,
-            "standin replay: shutdown requests_served=%llu mismatches=%zu\n",
+            "standin replay: shutdown requests_served=%llu mismatches=%zu faults=%u\n",
             (unsigned long long)g_reqs_served,
-            matcher_total_mismatches(g_matcher));
+            matcher_total_mismatches(g_matcher),
+            fault_glue_injected_total(g_fault_glue));
 
+    fault_glue_destroy(g_fault_glue);
+    g_fault_glue = NULL;
     matcher_free(g_matcher);
     g_matcher = NULL;
     return 0;

@@ -74,6 +74,7 @@ void           matcher_free(matcher_t *m);
 
 size_t matcher_session_count(const matcher_t *m);
 size_t matcher_total_mismatches(const matcher_t *m);
+uint32_t matcher_session_id(const matcher_session_t *sess);
 
 int matcher_bind_open(matcher_t *m, uint32_t oflag,
                       matcher_session_t **out_sess,
