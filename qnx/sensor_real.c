@@ -3,7 +3,6 @@
  * Target for M1 Risk Gate verification at /dev/sensor_real.
  */
 #include <errno.h>
-#include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -25,12 +24,12 @@ typedef struct sensor_ocb sensor_ocb_t;
 
 struct sensor_ocb {
     iofunc_ocb_t hdr;
+    sensor_cfg_t cfg;
     uint32_t     prng_state;
     uint32_t     sample_seq;
 };
 
-static pthread_mutex_t g_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
-static sensor_cfg_t g_cfg = {
+static sensor_cfg_t g_default_cfg = {
     .sample_rate_hz = 100U,
     .seed = 0x5154494EU,
     .mode = SENSOR_MODE_SINE,
@@ -68,11 +67,8 @@ static sensor_ocb_t *sensor_ocb_calloc(resmgr_context_t *ctp,
         return NULL;
     }
 
-    pthread_mutex_lock(&g_cfg_lock);
-    uint32_t seed = g_cfg.seed;
-    pthread_mutex_unlock(&g_cfg_lock);
-
-    ocb->prng_state = (seed != 0U) ? seed : 1U;
+    ocb->cfg = g_default_cfg;
+    ocb->prng_state = (ocb->cfg.seed != 0U) ? ocb->cfg.seed : 1U;
     ocb->sample_seq = 0U;
     return ocb;
 }
@@ -109,9 +105,7 @@ static int sensor_io_read(resmgr_context_t *ctp, io_read_t *msg,
         count = SENSOR_MAX_BATCH_SAMPLES;
     }
 
-    pthread_mutex_lock(&g_cfg_lock);
-    sensor_cfg_t cfg = g_cfg;
-    pthread_mutex_unlock(&g_cfg_lock);
+    sensor_cfg_t cfg = ocb->cfg;
 
     for (size_t i = 0U; i < count; i++) {
         uint32_t seq = ocb->sample_seq++;
@@ -171,10 +165,8 @@ static int sensor_io_write(resmgr_context_t *ctp, io_write_t *msg,
         return _RESMGR_ERRNO(EFAULT);
     }
 
-    pthread_mutex_lock(&g_cfg_lock);
-    g_cfg.offset_milli = cal.offset_milli;
-    g_cfg.gain_milli = cal.gain_milli;
-    pthread_mutex_unlock(&g_cfg_lock);
+    ocb->cfg.offset_milli = cal.offset_milli;
+    ocb->cfg.gain_milli = cal.gain_milli;
 
     ocb->hdr.attr->flags |= IOFUNC_ATTR_MTIME | IOFUNC_ATTR_CTIME;
     _IO_SET_WRITE_NBYTES(ctp, (long)sizeof(cal));
@@ -204,9 +196,7 @@ static int sensor_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
             return _RESMGR_ERRNO(EINVAL);
         }
         memset(&get_rep, 0, sizeof(get_rep));
-        pthread_mutex_lock(&g_cfg_lock);
-        get_rep.cfg = g_cfg;
-        pthread_mutex_unlock(&g_cfg_lock);
+        get_rep.cfg = ocb->cfg;
         get_rep.hdr.ret_val = 0;
         get_rep.hdr.nbytes = sizeof(sensor_cfg_t);
         _RESMGR_STATUS(ctp, EOK);
@@ -223,9 +213,7 @@ static int sensor_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
         if (rbytes != (ssize_t)sizeof(next_cfg)) {
             return _RESMGR_ERRNO(EFAULT);
         }
-        pthread_mutex_lock(&g_cfg_lock);
-        g_cfg = next_cfg;
-        pthread_mutex_unlock(&g_cfg_lock);
+        ocb->cfg = next_cfg;
 
         ocb->prng_state = (next_cfg.seed != 0U) ? next_cfg.seed : 1U;
         ocb->sample_seq = 0U;
@@ -272,7 +260,7 @@ int main(int argc, char **argv) {
             mount_path = argv[++i];
         } else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
             unsigned long s = strtoul(argv[++i], NULL, 0);
-            g_cfg.seed = (uint32_t)s;
+            g_default_cfg.seed = (uint32_t)s;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_usage(argv[0]);
             return 0;
@@ -343,7 +331,7 @@ int main(int argc, char **argv) {
     }
 
     fprintf(stderr, "sensor_real: mounted on %s (seed=0x%08x)\n",
-            mount_path, g_cfg.seed);
+            mount_path, g_default_cfg.seed);
 
     while (!g_stop) {
         dispatch_context_t *ready = dispatch_block(ctp);
