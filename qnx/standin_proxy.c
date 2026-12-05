@@ -304,7 +304,8 @@ static int proxy_io_write(resmgr_context_t *ctp, io_write_t *msg,
     ssize_t rbytes = resmgr_msgread(ctp, tls->reply_buf, nbytes,
                                     ctp->offset + sizeof(msg->i));
     if (rbytes < 0) {
-        return _RESMGR_ERRNO(errno != 0 ? errno : EFAULT);
+        int msg_err = errno;
+        return _RESMGR_ERRNO(msg_err != 0 ? msg_err : EFAULT);
     }
     if ((size_t)rbytes < nbytes) {
         return _RESMGR_ERRNO(EFAULT);
@@ -365,7 +366,8 @@ static int proxy_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
         ssize_t rbytes = resmgr_msgread(ctp, payload, nbytes,
                                         ctp->offset + sizeof(msg->i));
         if (rbytes < 0) {
-            return _RESMGR_ERRNO(errno != 0 ? errno : EFAULT);
+            int msg_err = errno;
+            return _RESMGR_ERRNO(msg_err != 0 ? msg_err : EFAULT);
         }
         if ((size_t)rbytes < nbytes) {
             return _RESMGR_ERRNO(EINVAL);
