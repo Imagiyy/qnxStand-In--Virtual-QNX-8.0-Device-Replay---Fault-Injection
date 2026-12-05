@@ -3,7 +3,10 @@
  * Portable C11 (zero QNX headers; configured values only, no measured times).
  */
 #include "report.h"
+#include "fault_engine.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -706,5 +709,327 @@ int report_write_html_file(const char *path, const report_data_t *data) {
     size_t len = 0U;
     char *buf = report_render_html(data, &len);
     return write_rendered_file(path, buf, len);
+}
+
+static void append_reason(strbuf_t *sb, const char *fmt, ...) {
+    if (sb->len > 0U) {
+        sb_puts(sb, "; ");
+    }
+    va_list ap1;
+    va_start(ap1, fmt);
+    va_list ap2;
+    va_copy(ap2, ap1);
+    int need = vsnprintf(NULL, 0U, fmt, ap1);
+    va_end(ap1);
+    if (need < 0) {
+        va_end(ap2);
+        sb->failed = true;
+        return;
+    }
+    if (!sb_reserve(sb, (size_t)need)) {
+        va_end(ap2);
+        return;
+    }
+    (void)vsnprintf(sb->data + sb->len, (size_t)need + 1U, fmt, ap2);
+    va_end(ap2);
+    sb->len += (size_t)need;
+}
+
+bool report_evaluate_verdict(const fault_cfg_t *fcfg,
+                             int client_exit_code,
+                             bool client_timed_out,
+                             uint64_t mismatches,
+                             uint64_t unblocks,
+                             uint64_t pending_remaining,
+                             char *reason_buf,
+                             size_t reason_cap) {
+    if (reason_buf != NULL && reason_cap > 0U) {
+        reason_buf[0] = '\0';
+    }
+    if (fcfg == NULL) {
+        if (reason_buf != NULL && reason_cap > 0U) {
+            snprintf(reason_buf, reason_cap, "missing fault config");
+        }
+        return false;
+    }
+
+    uint32_t mm32 = (mismatches > (uint64_t)UINT32_MAX)
+                        ? UINT32_MAX
+                        : (uint32_t)mismatches;
+    uint32_t ub32 = (unblocks > (uint64_t)UINT32_MAX)
+                        ? UINT32_MAX
+                        : (uint32_t)unblocks;
+    bool expect_ok = fault_engine_eval_expect(fcfg, client_exit_code, mm32, ub32);
+
+    strbuf_t sb;
+    sb_init(&sb);
+
+    if (client_timed_out) {
+        append_reason(&sb, "watchdog timeout reached");
+    } else if (fcfg->expect.exit_mode == FAULT_EXIT_NONZERO) {
+        if (client_exit_code == 0) {
+            append_reason(&sb, "client exited 0 (expected nonzero)");
+        }
+    } else if (client_exit_code != fcfg->expect.exit_code) {
+        append_reason(&sb, "client exit %d != expected %d",
+                      client_exit_code, fcfg->expect.exit_code);
+    }
+
+    if (mismatches > (uint64_t)fcfg->expect.max_mismatches) {
+        append_reason(&sb, "mismatches %llu > max_mismatches %lu",
+                      (unsigned long long)mismatches,
+                      (unsigned long)fcfg->expect.max_mismatches);
+    }
+    if (fcfg->expect.require_unblock && unblocks == 0ULL) {
+        append_reason(&sb, "require_unblock=true but unblocks=0");
+    }
+    if (pending_remaining > 0ULL) {
+        append_reason(&sb, "%llu parked rcvids remained after shutdown",
+                      (unsigned long long)pending_remaining);
+    }
+
+    bool passed = !client_timed_out && expect_ok && (pending_remaining == 0ULL);
+    if (!passed && sb.len == 0U) {
+        append_reason(&sb, "expectation check failed");
+    }
+
+    if (reason_buf != NULL && reason_cap > 0U) {
+        if (sb.data != NULL) {
+            snprintf(reason_buf, reason_cap, "%s", sb.data);
+        } else {
+            reason_buf[0] = '\0';
+        }
+    }
+    sb_free(&sb);
+    return passed;
+}
+
+typedef struct stats_field_desc {
+    const char *key;
+    size_t      offset;
+} stats_field_desc_t;
+
+static const stats_field_desc_t k_stats_fields[] = {
+    {"requests_served",   offsetof(report_stats_t, counters.requests_served)},
+    {"open_ops",          offsetof(report_stats_t, counters.open_ops)},
+    {"close_ops",         offsetof(report_stats_t, counters.close_ops)},
+    {"read_ops",          offsetof(report_stats_t, counters.read_ops)},
+    {"write_ops",         offsetof(report_stats_t, counters.write_ops)},
+    {"devctl_ops",        offsetof(report_stats_t, counters.devctl_ops)},
+    {"mismatches",        offsetof(report_stats_t, counters.mismatches)},
+    {"faults_injected",   offsetof(report_stats_t, counters.faults_injected)},
+    {"faults_hang",       offsetof(report_stats_t, counters.faults_hang)},
+    {"faults_errno",      offsetof(report_stats_t, counters.faults_errno)},
+    {"faults_delay",      offsetof(report_stats_t, counters.faults_delay)},
+    {"faults_corrupt",    offsetof(report_stats_t, counters.faults_corrupt)},
+    {"faults_vanish",     offsetof(report_stats_t, counters.faults_vanish)},
+    {"delays_armed",      offsetof(report_stats_t, counters.delays_armed)},
+    {"unblocks",          offsetof(report_stats_t, counters.unblocks)},
+    {"drained",           offsetof(report_stats_t, counters.drained)},
+    {"stale_pulses",      offsetof(report_stats_t, counters.stale_pulses)},
+    {"vanishes",          offsetof(report_stats_t, counters.vanishes)},
+    {"recoveries",        offsetof(report_stats_t, counters.recoveries)},
+    {"api_io_open",       offsetof(report_stats_t, qnx_api.io_open)},
+    {"api_io_close_ocb",  offsetof(report_stats_t, qnx_api.io_close_ocb)},
+    {"api_io_read",       offsetof(report_stats_t, qnx_api.io_read)},
+    {"api_io_write",      offsetof(report_stats_t, qnx_api.io_write)},
+    {"api_io_devctl",     offsetof(report_stats_t, qnx_api.io_devctl)},
+    {"api_io_unblock",    offsetof(report_stats_t, qnx_api.io_unblock)},
+    {"api_msg_reply",     offsetof(report_stats_t, qnx_api.msg_reply)},
+    {"api_msg_error",     offsetof(report_stats_t, qnx_api.msg_error)},
+    {"api_sigev_pulse",   offsetof(report_stats_t, qnx_api.sigev_pulse)},
+    {"api_resmgr_attach", offsetof(report_stats_t, qnx_api.resmgr_attach)},
+    {"api_resmgr_detach", offsetof(report_stats_t, qnx_api.resmgr_detach)},
+    {"pending_remaining", offsetof(report_stats_t, pending_remaining)}
+};
+
+static void write_sanitized_detail(FILE *fp, const char detail[64]) {
+    const char *s = safe_detail(detail);
+    for (size_t i = 0U; s[i] != '\0' && i < 64U; i++) {
+        char ch = s[i];
+        if (ch == '\n' || ch == '\r' || ch == '|') {
+            ch = ' ';
+        }
+        fputc(ch, fp);
+    }
+}
+
+int report_write_stats_file(const char *path, const report_stats_t *st) {
+    if (path == NULL || st == NULL) {
+        return -1;
+    }
+    FILE *fp = fopen(path, "wb");
+    if (fp == NULL) {
+        return -1;
+    }
+
+    fprintf(fp, "version=1\n");
+    for (size_t i = 0U; i < sizeof(k_stats_fields) / sizeof(k_stats_fields[0]); i++) {
+        uint64_t val = 0ULL;
+        memcpy(&val, (const char *)st + k_stats_fields[i].offset, sizeof(val));
+        fprintf(fp, "%s=%llu\n",
+                k_stats_fields[i].key, (unsigned long long)val);
+    }
+
+    for (size_t i = 0U; i < st->nevents && st->events != NULL; i++) {
+        const report_event_t *ev = &st->events[i];
+        fprintf(fp, "event=%lu|%lu|%u|%08x|%ld|%ld|%d|%d|%lu|%lu|",
+                (unsigned long)ev->seq,
+                (unsigned long)ev->ocb_id,
+                (unsigned)ev->op,
+                (unsigned)ev->dcmd,
+                (long)ev->ret,
+                (long)ev->err,
+                ev->matched ? 1 : 0,
+                (int)ev->fault_action,
+                (unsigned long)ev->rule_line,
+                (unsigned long)ev->configured_ms);
+        write_sanitized_detail(fp, ev->detail);
+        fputc('\n', fp);
+    }
+
+    int err = ferror(fp);
+    if (fclose(fp) != 0 || err != 0) {
+        return -1;
+    }
+    return 0;
+}
+
+static bool parse_u64_exact(const char *s, uint64_t *out) {
+    if (s == NULL || *s == '\0') {
+        return false;
+    }
+    char *endp = NULL;
+    errno = 0;
+    unsigned long long v = strtoull(s, &endp, 10);
+    if (errno != 0 || endp == s || *endp != '\0') {
+        return false;
+    }
+    *out = (uint64_t)v;
+    return true;
+}
+
+static int parse_event_line(const char *s, report_event_t *ev) {
+    memset(ev, 0, sizeof(*ev));
+    unsigned long seq = 0UL, ocb = 0UL, rline = 0UL, cfg_ms = 0UL;
+    unsigned op = 0U, dcmd = 0U;
+    long ret = 0L, err = 0L;
+    int matched = 0, act = 0;
+    int consumed = 0;
+    int n = sscanf(s, "%lu|%lu|%u|%x|%ld|%ld|%d|%d|%lu|%lu|%n",
+                   &seq, &ocb, &op, &dcmd, &ret, &err,
+                   &matched, &act, &rline, &cfg_ms, &consumed);
+    if (n < 10 || consumed <= 0) {
+        return -1;
+    }
+    ev->seq = (uint32_t)seq;
+    ev->ocb_id = (uint32_t)ocb;
+    ev->op = (uint8_t)op;
+    ev->dcmd = (uint32_t)dcmd;
+    ev->ret = (int32_t)ret;
+    ev->err = (int32_t)err;
+    ev->matched = (matched != 0);
+    ev->fault_action = (fault_action_t)act;
+    ev->rule_line = (uint32_t)rline;
+    ev->configured_ms = (uint32_t)cfg_ms;
+    snprintf(ev->detail, sizeof(ev->detail), "%s", s + consumed);
+    return 0;
+}
+
+int report_read_stats_file(const char *path, report_stats_t *out) {
+    if (path == NULL || out == NULL) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        return -1;
+    }
+
+    char line[512];
+    bool saw_version = false;
+    size_t cap = 0U;
+    while (fgets(line, (int)sizeof(line), fp) != NULL) {
+        size_t len = strlen(line);
+        while (len > 0U && (line[len - 1U] == '\n' || line[len - 1U] == '\r')) {
+            line[--len] = '\0';
+        }
+        if (len == 0U) {
+            continue;
+        }
+        char *eq = strchr(line, '=');
+        if (eq == NULL) {
+            fclose(fp);
+            report_stats_free(out);
+            return -1;
+        }
+        *eq = '\0';
+        const char *k = line;
+        const char *v = eq + 1;
+
+        if (strcmp(k, "version") == 0) {
+            if (strcmp(v, "1") != 0) {
+                fclose(fp);
+                report_stats_free(out);
+                return -1;
+            }
+            saw_version = true;
+            continue;
+        }
+        if (strcmp(k, "event") == 0) {
+            report_event_t ev;
+            if (parse_event_line(v, &ev) != 0) {
+                fclose(fp);
+                report_stats_free(out);
+                return -1;
+            }
+            if (out->nevents == cap) {
+                size_t new_cap = (cap == 0U) ? 16U : (cap * 2U);
+                report_event_t *np = realloc(out->events,
+                                             new_cap * sizeof(*np));
+                if (np == NULL) {
+                    fclose(fp);
+                    report_stats_free(out);
+                    return -1;
+                }
+                out->events = np;
+                cap = new_cap;
+            }
+            out->events[out->nevents++] = ev;
+            continue;
+        }
+
+        for (size_t i = 0U;
+             i < sizeof(k_stats_fields) / sizeof(k_stats_fields[0]); i++) {
+            if (strcmp(k, k_stats_fields[i].key) == 0) {
+                uint64_t val = 0ULL;
+                if (!parse_u64_exact(v, &val)) {
+                    fclose(fp);
+                    report_stats_free(out);
+                    return -1;
+                }
+                memcpy((char *)out + k_stats_fields[i].offset, &val,
+                       sizeof(val));
+                break;
+            }
+        }
+    }
+
+    fclose(fp);
+    if (!saw_version) {
+        report_stats_free(out);
+        return -1;
+    }
+    return 0;
+}
+
+void report_stats_free(report_stats_t *st) {
+    if (st == NULL) {
+        return;
+    }
+    free(st->events);
+    st->events = NULL;
+    st->nevents = 0U;
 }
 

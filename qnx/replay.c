@@ -24,6 +24,7 @@ typedef struct replay_ocb replay_ocb_t;
 #include "fault_cfg.h"
 #include "fault_engine.h"
 #include "matcher.h"
+#include "report.h"
 
 typedef struct fault_glue    fault_glue_t;
 typedef struct pending_queue pending_queue_t;
@@ -39,9 +40,12 @@ void          fault_glue_apply_corrupt(fault_glue_t *fg,
 void          fault_glue_record_good_read(fault_glue_t *fg, const uint8_t *buf,
                                           uint32_t len);
 uint32_t      fault_glue_injected_total(const fault_glue_t *fg);
+uint32_t      fault_glue_injected_by_action(const fault_glue_t *fg,
+                                            fault_action_t act);
 
 pending_queue_t *pending_queue_create(int pulse_coid, int pulse_code);
 void             pending_queue_free(pending_queue_t *q);
+size_t           pending_queue_count(pending_queue_t *q);
 void             pending_queue_stats(const pending_queue_t *q, uint64_t *delays,
                                      uint64_t *unblocks, uint64_t *drained,
                                      uint64_t *stale_pulses);
@@ -73,9 +77,72 @@ static bool g_pending_has_session = false;
 static bool g_verbose = false;
 static bool g_extra_opens_enodev = false;
 static uint64_t g_reqs_served = 0ULL;
+static uint64_t g_open_ops = 0ULL;
+static uint64_t g_close_ops = 0ULL;
+static uint64_t g_read_ops = 0ULL;
+static uint64_t g_write_ops = 0ULL;
+static uint64_t g_devctl_ops = 0ULL;
+static uint64_t g_delays_armed = 0ULL;
 static uint64_t g_vanishes = 0ULL;
 static uint64_t g_recoveries = 0ULL;
+static uint64_t g_api_io_open = 0ULL;
+static uint64_t g_api_io_close_ocb = 0ULL;
+static uint64_t g_api_io_read = 0ULL;
+static uint64_t g_api_io_write = 0ULL;
+static uint64_t g_api_io_devctl = 0ULL;
+static uint64_t g_api_io_unblock = 0ULL;
+static uint64_t g_direct_msg_replies = 0ULL;
+static uint64_t g_direct_msg_errors = 0ULL;
+static uint64_t g_api_sigev_pulse = 0ULL;
+static uint64_t g_api_resmgr_attach = 0ULL;
+static uint64_t g_api_resmgr_detach = 0ULL;
 static volatile sig_atomic_t g_stop = 0;
+
+#define REPLAY_MAX_EVENTS 256U
+static report_event_t g_events[REPLAY_MAX_EVENTS];
+static size_t g_nevents = 0U;
+static uint32_t g_event_seq = 0U;
+
+static uint32_t fault_configured_ms(const fault_decision_t *fdec) {
+    if (fdec == NULL || !fdec->triggered) {
+        return 0U;
+    }
+    if (fdec->action == FAULT_ACT_DELAY) {
+        return fdec->delay_ms;
+    }
+    if (fdec->action == FAULT_ACT_VANISH) {
+        return fdec->recover_after_ms;
+    }
+    return 0U;
+}
+
+static void record_event(uint32_t ocb_id, uint8_t op, uint32_t dcmd,
+                         int32_t ret, int32_t err, bool matched,
+                         const fault_decision_t *fdec, const char *detail) {
+    uint32_t seq = g_event_seq++;
+    if (g_nevents >= REPLAY_MAX_EVENTS) {
+        return;
+    }
+    report_event_t *ev = &g_events[g_nevents++];
+    memset(ev, 0, sizeof(*ev));
+    ev->seq = seq;
+    ev->ocb_id = ocb_id;
+    ev->op = op;
+    ev->dcmd = dcmd;
+    ev->ret = ret;
+    ev->err = err;
+    ev->matched = matched;
+    if (fdec != NULL && fdec->triggered) {
+        ev->fault_action = fdec->action;
+        ev->rule_line = fdec->rule_line;
+        ev->configured_ms = fault_configured_ms(fdec);
+    } else {
+        ev->fault_action = FAULT_ACT_NONE;
+    }
+    if (detail != NULL) {
+        snprintf(ev->detail, sizeof(ev->detail), "%s", detail);
+    }
+}
 
 static dispatch_t *g_dpp = NULL;
 static int g_resmgr_id = -1;
@@ -100,6 +167,7 @@ static void replay_trigger_vanish(uint32_t recover_after_ms) {
     if (g_resmgr_id != -1 && g_dpp != NULL) {
         (void)resmgr_detach(g_dpp, g_resmgr_id,
                             _RESMGR_DETACH_ALL | _RESMGR_DETACH_CLOSE);
+        g_api_resmgr_detach++;
         g_resmgr_id = -1;
         g_vanishes++;
         if (g_verbose) {
@@ -165,6 +233,7 @@ static void replay_ocb_free(replay_ocb_t *ocb) {
 
 static int replay_io_open(resmgr_context_t *ctp, io_open_t *msg,
                           RESMGR_HANDLE_T *attr, void *extra) {
+    g_api_io_open++;
     /* Do not consume a recorded session for stat/realpath combine-close probes. */
     if (msg->connect.subtype == _IO_CONNECT_COMBINE_CLOSE) {
         g_pending_session = NULL;
@@ -175,10 +244,15 @@ static int replay_io_open(resmgr_context_t *ctp, io_open_t *msg,
     /* Evaluate OPEN fault BEFORE matcher_bind_open so errno does not consume a session. */
     if (g_fault_glue != NULL) {
         fault_decision_t fdec;
+        uint32_t next_sid = matcher_peek_next_session_id(g_matcher);
         fault_glue_eval(g_fault_glue, TRACE_OP_OPEN, msg->connect.ioflag,
-                        matcher_peek_next_session_id(g_matcher), &fdec);
+                        next_sid, &fdec);
         if (fdec.triggered && fdec.action == FAULT_ACT_ERRNO) {
             g_reqs_served++;
+            g_open_ops++;
+            g_direct_msg_errors++;
+            record_event(next_sid, TRACE_OP_OPEN, msg->connect.ioflag,
+                         -1, fdec.err_value, true, &fdec, "fault_errno");
             return _RESMGR_ERRNO(fdec.err_value);
         }
     }
@@ -188,9 +262,14 @@ static int replay_io_open(resmgr_context_t *ctp, io_open_t *msg,
     int bind_rc = matcher_bind_open(g_matcher, msg->connect.ioflag,
                                     &sess, &dec);
     if (bind_rc != 0) {
-        return _RESMGR_ERRNO(dec.err != 0 ? dec.err : ENODEV);
+        int err = (dec.err != 0) ? dec.err : ENODEV;
+        g_direct_msg_errors++;
+        record_event(0U, TRACE_OP_OPEN, msg->connect.ioflag, -1, err, false,
+                     NULL, "extra_open_enodev");
+        return _RESMGR_ERRNO(err);
     }
 
+    uint32_t sid = matcher_session_id(sess);
     g_pending_session = sess;
     g_pending_has_session = true;
     int status = iofunc_open_default(ctp, msg, attr, extra);
@@ -202,11 +281,17 @@ static int replay_io_open(resmgr_context_t *ctp, io_open_t *msg,
 
     if (status == EOK) {
         g_reqs_served++;
+        g_open_ops++;
+        g_direct_msg_replies++;
+        record_event(sid, TRACE_OP_OPEN, msg->connect.ioflag, 0, 0, true,
+                     NULL, "open");
         if (g_verbose) {
             fprintf(stderr, "standin replay: open subtype=%u oflag=0x%x\n",
                     (unsigned)msg->connect.subtype,
                     (unsigned)msg->connect.ioflag);
         }
+    } else {
+        g_direct_msg_errors++;
     }
     return status;
 }
@@ -214,8 +299,13 @@ static int replay_io_open(resmgr_context_t *ctp, io_open_t *msg,
 static int replay_io_close_ocb(resmgr_context_t *ctp, void *reserved,
                                RESMGR_OCB_T *ocb) {
     UNUSED(reserved);
+    g_api_io_close_ocb++;
     if (ocb->has_session) {
         g_reqs_served++;
+        g_close_ops++;
+        g_direct_msg_replies++;
+        record_event(matcher_session_id(ocb->session), TRACE_OP_CLOSE, 0U,
+                     0, 0, true, NULL, "close");
     }
     if (g_verbose) {
         fprintf(stderr, "standin replay: close_ocb\n");
@@ -225,23 +315,31 @@ static int replay_io_close_ocb(resmgr_context_t *ctp, void *reserved,
 
 static int replay_io_read(resmgr_context_t *ctp, io_read_t *msg,
                           RESMGR_OCB_T *ocb) {
+    g_api_io_read++;
     int nonblock = 0;
     int status = iofunc_read_verify(ctp, msg, &ocb->hdr, &nonblock);
     if (status != EOK) {
+        g_direct_msg_errors++;
         return _RESMGR_ERRNO(status);
     }
 
     uint32_t xtype = msg->i.xtype & _IO_XTYPE_MASK;
     if (xtype != _IO_XTYPE_NONE) {
+        g_direct_msg_errors++;
         return _RESMGR_ERRNO(ENOSYS);
     }
 
     size_t req_nbytes = _IO_READ_GET_NBYTES(msg);
     if (ocb->session == NULL) {
+        g_direct_msg_errors++;
         return _RESMGR_ERRNO(EBADF);
     }
+    uint32_t sid = matcher_session_id(ocb->session);
     if (req_nbytes == 0U) {
         g_reqs_served++;
+        g_read_ops++;
+        g_direct_msg_replies++;
+        record_event(sid, TRACE_OP_READ, 0U, 0, 0, true, NULL, "zero_read");
         _IO_SET_READ_NBYTES(ctp, 0);
         return _RESMGR_NPARTS(0);
     }
@@ -250,25 +348,34 @@ static int replay_io_read(resmgr_context_t *ctp, io_read_t *msg,
                            ? UINT32_MAX
                            : (uint32_t)req_nbytes;
     g_reqs_served++;
+    g_read_ops++;
 
     fault_decision_t fdec;
     memset(&fdec, 0, sizeof(fdec));
     if (g_fault_glue != NULL) {
-        fault_glue_eval(g_fault_glue, TRACE_OP_READ, req_u32,
-                        matcher_session_id(ocb->session), &fdec);
+        fault_glue_eval(g_fault_glue, TRACE_OP_READ, req_u32, sid, &fdec);
         if (fdec.triggered && fdec.action == FAULT_ACT_ERRNO) {
+            g_direct_msg_errors++;
+            record_event(sid, TRACE_OP_READ, req_u32, -1, fdec.err_value,
+                         true, &fdec, "fault_errno");
             return _RESMGR_ERRNO(fdec.err_value);
         }
         if (fdec.triggered && fdec.action == FAULT_ACT_HANG &&
             g_pending_q != NULL) {
             if (pending_park_hang(g_pending_q, (int)ctp->rcvid, TRACE_OP_READ,
                                   ocb) == 0) {
+                record_event(sid, TRACE_OP_READ, req_u32, 0, 0, true, &fdec,
+                             "parked_hang");
                 return _RESMGR_NOREPLY;
             }
+            g_direct_msg_errors++;
             return _RESMGR_ERRNO(ENOMEM);
         }
         if (fdec.triggered && fdec.action == FAULT_ACT_VANISH) {
+            record_event(sid, TRACE_OP_READ, req_u32, -1, ENODEV, true, &fdec,
+                         "vanish");
             replay_trigger_vanish(fdec.recover_after_ms);
+            g_direct_msg_errors++;
             return _RESMGR_ERRNO(ENODEV);
         }
     }
@@ -277,6 +384,10 @@ static int replay_io_read(resmgr_context_t *ctp, io_read_t *msg,
     matcher_match_read(ocb->session, req_u32, &dec);
 
     if (dec.err != 0) {
+        g_direct_msg_errors++;
+        record_event(sid, TRACE_OP_READ, req_u32, -1, dec.err, dec.matched,
+                     fdec.triggered ? &fdec : NULL,
+                     dec.matched ? "recorded_err" : "mismatch");
         return _RESMGR_ERRNO(dec.err);
     }
 
@@ -300,10 +411,17 @@ static int replay_io_read(resmgr_context_t *ctp, io_read_t *msg,
                                         (give > 0U) ? g_reply_buf : NULL,
                                         give, ocb, fdec.delay_ms);
         if (prc == 0) {
+            g_delays_armed++;
+            record_event(sid, TRACE_OP_READ, req_u32, (int32_t)give, 0, true,
+                         &fdec, "delay_armed");
             return _RESMGR_NOREPLY;
         }
     }
 
+    record_event(sid, TRACE_OP_READ, req_u32, (int32_t)give, 0, true,
+                 fdec.triggered ? &fdec : NULL,
+                 fdec.triggered ? "corrupt" : "ok");
+    g_direct_msg_replies++;
     _IO_SET_READ_NBYTES(ctp, (long)give);
     if (give == 0U) {
         return _RESMGR_NPARTS(0);
@@ -317,23 +435,31 @@ static int replay_io_read(resmgr_context_t *ctp, io_read_t *msg,
 
 static int replay_io_write(resmgr_context_t *ctp, io_write_t *msg,
                            RESMGR_OCB_T *ocb) {
+    g_api_io_write++;
     int nonblock = 0;
     int status = iofunc_write_verify(ctp, msg, &ocb->hdr, &nonblock);
     if (status != EOK) {
+        g_direct_msg_errors++;
         return _RESMGR_ERRNO(status);
     }
 
     uint32_t xtype = msg->i.xtype & _IO_XTYPE_MASK;
     if (xtype != _IO_XTYPE_NONE) {
+        g_direct_msg_errors++;
         return _RESMGR_ERRNO(ENOSYS);
     }
     if (ocb->session == NULL) {
+        g_direct_msg_errors++;
         return _RESMGR_ERRNO(EBADF);
     }
+    uint32_t sid = matcher_session_id(ocb->session);
 
     size_t nbytes = _IO_WRITE_GET_NBYTES(msg);
     if (nbytes == 0U) {
         g_reqs_served++;
+        g_write_ops++;
+        g_direct_msg_replies++;
+        record_event(sid, TRACE_OP_WRITE, 0U, 0, 0, true, NULL, "zero_write");
         _IO_SET_WRITE_NBYTES(ctp, 0);
         return _RESMGR_ERRNO(EOK);
     }
@@ -345,31 +471,42 @@ static int replay_io_write(resmgr_context_t *ctp, io_write_t *msg,
                                     ctp->offset + sizeof(msg->i));
     if (rbytes < 0) {
         int err = errno;
+        g_direct_msg_errors++;
         return _RESMGR_ERRNO(err != 0 ? err : EFAULT);
     }
     if ((size_t)rbytes < nbytes) {
+        g_direct_msg_errors++;
         return _RESMGR_ERRNO(EFAULT);
     }
 
     g_reqs_served++;
+    g_write_ops++;
     fault_decision_t fdec;
     memset(&fdec, 0, sizeof(fdec));
     if (g_fault_glue != NULL) {
-        fault_glue_eval(g_fault_glue, TRACE_OP_WRITE, 0U,
-                        matcher_session_id(ocb->session), &fdec);
+        fault_glue_eval(g_fault_glue, TRACE_OP_WRITE, 0U, sid, &fdec);
         if (fdec.triggered && fdec.action == FAULT_ACT_ERRNO) {
+            g_direct_msg_errors++;
+            record_event(sid, TRACE_OP_WRITE, (uint32_t)nbytes, -1,
+                         fdec.err_value, true, &fdec, "fault_errno");
             return _RESMGR_ERRNO(fdec.err_value);
         }
         if (fdec.triggered && fdec.action == FAULT_ACT_HANG &&
             g_pending_q != NULL) {
             if (pending_park_hang(g_pending_q, (int)ctp->rcvid, TRACE_OP_WRITE,
                                   ocb) == 0) {
+                record_event(sid, TRACE_OP_WRITE, (uint32_t)nbytes, 0, 0,
+                             true, &fdec, "parked_hang");
                 return _RESMGR_NOREPLY;
             }
+            g_direct_msg_errors++;
             return _RESMGR_ERRNO(ENOMEM);
         }
         if (fdec.triggered && fdec.action == FAULT_ACT_VANISH) {
+            record_event(sid, TRACE_OP_WRITE, (uint32_t)nbytes, -1, ENODEV,
+                         true, &fdec, "vanish");
             replay_trigger_vanish(fdec.recover_after_ms);
+            g_direct_msg_errors++;
             return _RESMGR_ERRNO(ENODEV);
         }
     }
@@ -377,6 +514,10 @@ static int replay_io_write(resmgr_context_t *ctp, io_write_t *msg,
     matcher_decision_t dec;
     matcher_match_write(ocb->session, g_in_buf, (uint32_t)nbytes, &dec);
     if (dec.err != 0) {
+        g_direct_msg_errors++;
+        record_event(sid, TRACE_OP_WRITE, (uint32_t)nbytes, -1, dec.err,
+                     dec.matched, fdec.triggered ? &fdec : NULL,
+                     dec.matched ? "recorded_err" : "mismatch");
         return _RESMGR_ERRNO(dec.err);
     }
 
@@ -387,6 +528,9 @@ static int replay_io_write(resmgr_context_t *ctp, io_write_t *msg,
                                         TRACE_OP_WRITE, (long)dec.ret,
                                         NULL, 0U, NULL, 0U, ocb, fdec.delay_ms);
         if (prc == 0) {
+            g_delays_armed++;
+            record_event(sid, TRACE_OP_WRITE, (uint32_t)nbytes, dec.ret, 0,
+                         true, &fdec, "delay_armed");
             return _RESMGR_NOREPLY;
         }
     }
@@ -394,12 +538,16 @@ static int replay_io_write(resmgr_context_t *ctp, io_write_t *msg,
         fprintf(stderr, "standin replay: write len=%zu -> ret=%d\n",
                 nbytes, dec.ret);
     }
+    record_event(sid, TRACE_OP_WRITE, (uint32_t)nbytes, dec.ret, 0, true,
+                 NULL, "ok");
+    g_direct_msg_replies++;
     _IO_SET_WRITE_NBYTES(ctp, (long)dec.ret);
     return _RESMGR_ERRNO(EOK);
 }
 
 static int replay_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
                             RESMGR_OCB_T *ocb) {
+    g_api_io_devctl++;
     int dcmd = msg->i.dcmd;
     if (dcmd != DCMD_ALL_SETFLAGS) {
         int status = iofunc_devctl_default(ctp, msg, &ocb->hdr);
@@ -408,12 +556,15 @@ static int replay_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
         }
     }
     if (ocb->session == NULL) {
+        g_direct_msg_errors++;
         return _RESMGR_ERRNO(EBADF);
     }
+    uint32_t sid = matcher_session_id(ocb->session);
 
     unsigned dir = (unsigned)get_device_direction(dcmd);
     size_t nbytes = msg->i.nbytes;
     if (nbytes > REPLAY_MAX_IO) {
+        g_direct_msg_errors++;
         return _RESMGR_ERRNO(EINVAL);
     }
 
@@ -423,33 +574,45 @@ static int replay_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
                                         ctp->offset + sizeof(msg->i));
         if (rbytes < 0) {
             int err = errno;
+            g_direct_msg_errors++;
             return _RESMGR_ERRNO(err != 0 ? err : EFAULT);
         }
         if ((size_t)rbytes < nbytes) {
+            g_direct_msg_errors++;
             return _RESMGR_ERRNO(EINVAL);
         }
         in_len = (uint32_t)nbytes;
     }
 
     g_reqs_served++;
+    g_devctl_ops++;
     fault_decision_t fdec;
     memset(&fdec, 0, sizeof(fdec));
     if (g_fault_glue != NULL) {
-        fault_glue_eval(g_fault_glue, TRACE_OP_DEVCTL, (uint32_t)dcmd,
-                        matcher_session_id(ocb->session), &fdec);
+        fault_glue_eval(g_fault_glue, TRACE_OP_DEVCTL, (uint32_t)dcmd, sid,
+                        &fdec);
         if (fdec.triggered && fdec.action == FAULT_ACT_ERRNO) {
+            g_direct_msg_errors++;
+            record_event(sid, TRACE_OP_DEVCTL, (uint32_t)dcmd, -1,
+                         fdec.err_value, true, &fdec, "fault_errno");
             return _RESMGR_ERRNO(fdec.err_value);
         }
         if (fdec.triggered && fdec.action == FAULT_ACT_HANG &&
             g_pending_q != NULL) {
             if (pending_park_hang(g_pending_q, (int)ctp->rcvid, TRACE_OP_DEVCTL,
                                   ocb) == 0) {
+                record_event(sid, TRACE_OP_DEVCTL, (uint32_t)dcmd, 0, 0,
+                             true, &fdec, "parked_hang");
                 return _RESMGR_NOREPLY;
             }
+            g_direct_msg_errors++;
             return _RESMGR_ERRNO(ENOMEM);
         }
         if (fdec.triggered && fdec.action == FAULT_ACT_VANISH) {
+            record_event(sid, TRACE_OP_DEVCTL, (uint32_t)dcmd, -1, ENODEV,
+                         true, &fdec, "vanish");
             replay_trigger_vanish(fdec.recover_after_ms);
+            g_direct_msg_errors++;
             return _RESMGR_ERRNO(ENODEV);
         }
     }
@@ -458,6 +621,10 @@ static int replay_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
     matcher_match_devctl(ocb->session, (uint32_t)dcmd,
                          (in_len > 0U) ? g_in_buf : NULL, in_len, &dec);
     if (dec.err != 0) {
+        g_direct_msg_errors++;
+        record_event(sid, TRACE_OP_DEVCTL, (uint32_t)dcmd, -1, dec.err,
+                     dec.matched, fdec.triggered ? &fdec : NULL,
+                     dec.matched ? "recorded_err" : "mismatch");
         return _RESMGR_ERRNO(dec.err);
     }
 
@@ -487,6 +654,9 @@ static int replay_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
             (out_bytes > 0U) ? (g_reply_buf + sizeof(*rep)) : NULL,
             out_bytes, ocb, fdec.delay_ms);
         if (prc == 0) {
+            g_delays_armed++;
+            record_event(sid, TRACE_OP_DEVCTL, (uint32_t)dcmd, dec.ret, 0,
+                         true, &fdec, "delay_armed");
             return _RESMGR_NOREPLY;
         }
     }
@@ -497,14 +667,28 @@ static int replay_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
                 (unsigned)dcmd, dec.ret, out_bytes);
     }
 
+    record_event(sid, TRACE_OP_DEVCTL, (uint32_t)dcmd, dec.ret, 0, true,
+                 fdec.triggered ? &fdec : NULL,
+                 fdec.triggered ? "corrupt" : "ok");
+    g_direct_msg_replies++;
     _RESMGR_STATUS(ctp, EOK);
     return _RESMGR_PTR(ctp, g_reply_buf, sizeof(*rep) + out_bytes);
 }
 
 static int replay_io_unblock(resmgr_context_t *ctp, io_pulse_t *msg,
                              RESMGR_OCB_T *ocb) {
+    g_api_io_unblock++;
     if (g_pending_q != NULL &&
         pending_handle_unblock(g_pending_q, (int)ctp->rcvid)) {
+        uint32_t sid = (ocb != NULL && ocb->session != NULL)
+                           ? matcher_session_id(ocb->session)
+                           : 0U;
+        fault_decision_t fdec;
+        memset(&fdec, 0, sizeof(fdec));
+        fdec.triggered = true;
+        fdec.action = FAULT_ACT_HANG;
+        record_event(sid, TRACE_OP_READ, 0U, -1, EINTR, true, &fdec,
+                     "unblocked_eintr");
         if (g_verbose) {
             fprintf(stderr, "standin replay: unblocked rcvid=%d\n",
                     (int)ctp->rcvid);
@@ -519,6 +703,7 @@ static int replay_pulse_handler(message_context_t *ctp, int code,
     UNUSED(code);
     UNUSED(flags);
     UNUSED(handle);
+    g_api_sigev_pulse++;
     if (g_pending_q != NULL) {
         uint64_t id = (uint64_t)(uintptr_t)ctp->msg->pulse.value.sival_ptr;
         (void)pending_handle_pulse(g_pending_q, id);
@@ -532,6 +717,7 @@ static int replay_vanish_recover_pulse(message_context_t *ctp, int code,
     UNUSED(code);
     UNUSED(flags);
     UNUSED(handle);
+    g_api_sigev_pulse++;
     if (g_vanish_timer_armed) {
         (void)timer_delete(g_vanish_timer);
         g_vanish_timer_armed = false;
@@ -542,6 +728,7 @@ static int replay_vanish_recover_pulse(message_context_t *ctp, int code,
                                     _FTYPE_ANY, 0U,
                                     &g_connect_funcs, &g_io_funcs, &g_attr);
         if (g_resmgr_id != -1) {
+            g_api_resmgr_attach++;
             g_recoveries++;
             if (g_verbose) {
                 fprintf(stderr,
@@ -560,7 +747,7 @@ static int replay_vanish_recover_pulse(message_context_t *ctp, int code,
 static void print_replay_usage(void) {
     fprintf(stderr,
             "Usage: standin replay --trace <trace.bin> [--mount <path>] "
-            "[--faults <f.yaml>] [--check-faults] "
+            "[--faults <f.yaml>] [--check-faults] [--stats-out <path>] "
             "[--eof wrap|zero|error] [--match relaxed|strict] "
             "[--extra-opens reuse|enodev] [--on-mismatch default|enosys|einval] "
             "[--timing none|recorded|scaled:<factor>] [-v]\n");
@@ -581,6 +768,7 @@ int standin_replay_main(int argc, char **argv) {
     const char *trace_path = NULL;
     const char *mount_path = NULL;
     const char *faults_path = NULL;
+    const char *stats_out_path = NULL;
     const char *timing_arg = "none";
     bool check_faults = false;
     matcher_cfg_t mcfg = matcher_default_cfg();
@@ -593,6 +781,8 @@ int standin_replay_main(int argc, char **argv) {
             mount_path = val;
         } else if ((val = opt_val(argc, argv, &i, "--faults")) != NULL) {
             faults_path = val;
+        } else if ((val = opt_val(argc, argv, &i, "--stats-out")) != NULL) {
+            stats_out_path = val;
         } else if (strcmp(argv[i], "--check-faults") == 0) {
             check_faults = true;
         } else if ((val = opt_val(argc, argv, &i, "--eof")) != NULL) {
@@ -810,6 +1000,9 @@ int standin_replay_main(int argc, char **argv) {
     g_resmgr_id = resmgr_attach(g_dpp, &g_resmgr_attr, mount_path,
                                 _FTYPE_ANY, 0U,
                                 &g_connect_funcs, &g_io_funcs, &g_attr);
+    if (g_resmgr_id != -1) {
+        g_api_resmgr_attach++;
+    }
     if (g_resmgr_id == -1) {
         perror("standin replay: resmgr_attach");
         pending_queue_free(g_pending_q);
@@ -864,9 +1057,11 @@ int standin_replay_main(int argc, char **argv) {
     if (g_resmgr_id != -1) {
         (void)resmgr_detach(g_dpp, g_resmgr_id,
                             _RESMGR_DETACH_ALL | _RESMGR_DETACH_CLOSE);
+        g_api_resmgr_detach++;
         g_resmgr_id = -1;
     }
     pending_drain_shutdown(g_pending_q);
+    uint64_t pending_rem = (uint64_t)pending_queue_count(g_pending_q);
     (void)pulse_detach(g_dpp, g_vanish_pulse_code, 0);
     (void)pulse_detach(g_dpp, pulse_code, 0);
     (void)ConnectDetach(g_pulse_coid);
@@ -895,6 +1090,57 @@ int standin_replay_main(int argc, char **argv) {
             (unsigned long long)stale_pulses,
             (unsigned long long)g_vanishes,
             (unsigned long long)g_recoveries);
+
+    if (stats_out_path != NULL) {
+        report_stats_t st;
+        memset(&st, 0, sizeof(st));
+        st.counters.requests_served = g_reqs_served;
+        st.counters.open_ops = g_open_ops;
+        st.counters.close_ops = g_close_ops;
+        st.counters.read_ops = g_read_ops;
+        st.counters.write_ops = g_write_ops;
+        st.counters.devctl_ops = g_devctl_ops;
+        st.counters.mismatches = (uint64_t)matcher_total_mismatches(g_matcher);
+        st.counters.faults_injected =
+            (uint64_t)fault_glue_injected_total(g_fault_glue);
+        st.counters.faults_hang =
+            (uint64_t)fault_glue_injected_by_action(g_fault_glue, FAULT_ACT_HANG);
+        st.counters.faults_errno =
+            (uint64_t)fault_glue_injected_by_action(g_fault_glue, FAULT_ACT_ERRNO);
+        st.counters.faults_delay =
+            (uint64_t)fault_glue_injected_by_action(g_fault_glue, FAULT_ACT_DELAY);
+        st.counters.faults_corrupt =
+            (uint64_t)fault_glue_injected_by_action(g_fault_glue, FAULT_ACT_CORRUPT);
+        st.counters.faults_vanish =
+            (uint64_t)fault_glue_injected_by_action(g_fault_glue, FAULT_ACT_VANISH);
+        st.counters.delays_armed = g_delays_armed;
+        st.counters.unblocks = unblocks;
+        st.counters.drained = drained;
+        st.counters.stale_pulses = stale_pulses;
+        st.counters.vanishes = g_vanishes;
+        st.counters.recoveries = g_recoveries;
+
+        st.qnx_api.io_open = g_api_io_open;
+        st.qnx_api.io_close_ocb = g_api_io_close_ocb;
+        st.qnx_api.io_read = g_api_io_read;
+        st.qnx_api.io_write = g_api_io_write;
+        st.qnx_api.io_devctl = g_api_io_devctl;
+        st.qnx_api.io_unblock = g_api_io_unblock;
+        st.qnx_api.msg_reply = g_direct_msg_replies + delays_ok;
+        st.qnx_api.msg_error = g_direct_msg_errors + unblocks + drained;
+        st.qnx_api.sigev_pulse = g_api_sigev_pulse;
+        st.qnx_api.resmgr_attach = g_api_resmgr_attach;
+        st.qnx_api.resmgr_detach = g_api_resmgr_detach;
+
+        st.pending_remaining = pending_rem;
+        st.events = g_events;
+        st.nevents = g_nevents;
+
+        if (report_write_stats_file(stats_out_path, &st) != 0) {
+            fprintf(stderr, "standin replay: warning: failed writing stats %s\n",
+                    stats_out_path);
+        }
+    }
 
     pending_queue_free(g_pending_q);
     g_pending_q = NULL;

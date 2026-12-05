@@ -1,0 +1,494 @@
+/*
+ * test.c - `standin test` autonomous test orchestrator for QNX 8.0.
+ *
+ * Pre-validates trace + fault YAML, spawns `standin replay` as a fresh child,
+ * waits for mount readiness, runs `--cmd` under an alarm watchdog, sends
+ * SIGTERM to replay to collect shutdown counters/events, evaluates `expect:`
+ * via core/report.c + core/fault_engine.c, and emits HTML/JSON reports.
+ *
+ * Exit codes:
+ *   0 - Test scenario PASSED
+ *   1 - Test scenario FAILED
+ *   2 - Harness error (bad args, trace/yaml error, spawn/mount failure, I/O)
+ */
+#include <errno.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "fault_cfg.h"
+#include "matcher.h"
+#include "report.h"
+#include "sensor_proto.h"
+
+static volatile sig_atomic_t g_watchdog_fired = 0;
+
+static void on_watchdog_alarm(int sig) {
+    (void)sig;
+    g_watchdog_fired = 1;
+}
+
+static void print_test_usage(void) {
+    fprintf(stderr,
+            "Usage: standin test --trace <trace.bin> --faults <faults.yaml> "
+            "--cmd \"<client>\" --report <out.html> [--json <out.json>] "
+            "[--mount <path>] [--eof wrap|zero|error] [--match relaxed|strict] "
+            "[--extra-opens reuse|enodev] "
+            "[--on-mismatch default|enosys|einval] "
+            "[--timeout-s <N>] [-v]\n");
+}
+
+static const char *opt_val(int argc, char **argv, int *idx, const char *name) {
+    size_t nlen = strlen(name);
+    if (strcmp(argv[*idx], name) == 0 && (*idx + 1) < argc) {
+        return argv[++(*idx)];
+    }
+    if (strncmp(argv[*idx], name, nlen) == 0 && argv[*idx][nlen] == '=') {
+        return argv[*idx] + nlen + 1U;
+    }
+    return NULL;
+}
+
+static void sleep_ms(uint32_t ms) {
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000U);
+    ts.tv_nsec = (long)((ms % 1000U) * 1000000UL);
+    (void)nanosleep(&ts, NULL);
+}
+
+static void resolve_self_exe(const char *fallback, char *buf, size_t cap) {
+#ifdef __QNXNTO__
+    FILE *fp = fopen("/proc/self/exefile", "rb");
+    if (fp != NULL) {
+        size_t nr = fread(buf, 1U, cap - 1U, fp);
+        fclose(fp);
+        if (nr > 0U) {
+            buf[nr] = '\0';
+            while (nr > 0U &&
+                   (buf[nr - 1U] == '\n' || buf[nr - 1U] == '\r' ||
+                    buf[nr - 1U] == ' ' || buf[nr - 1U] == '\0')) {
+                buf[--nr] = '\0';
+            }
+            struct stat st;
+            if (buf[0] != '\0' && stat(buf, &st) == 0) {
+                return;
+            }
+        }
+    }
+#else
+    ssize_t n = readlink("/proc/self/exe", buf, cap - 1U);
+    if (n > 0 && (size_t)n < cap) {
+        buf[n] = '\0';
+        return;
+    }
+#endif
+    snprintf(buf, cap, "%s", (fallback != NULL) ? fallback : "standin");
+}
+
+static bool validate_enum_opt(const char *val, const char *const *allowed,
+                              size_t nallowed) {
+    for (size_t i = 0U; i < nallowed; i++) {
+        if (strcmp(val, allowed[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void terminate_process_group(pid_t pgid_pid) {
+    if (pgid_pid <= 0) {
+        return;
+    }
+    (void)kill(-pgid_pid, SIGTERM);
+    for (int i = 0; i < 30; i++) {
+        int st = 0;
+        if (waitpid(pgid_pid, &st, WNOHANG) == pgid_pid) {
+            return;
+        }
+        sleep_ms(10U);
+    }
+    (void)kill(-pgid_pid, SIGKILL);
+    int st = 0;
+    (void)waitpid(pgid_pid, &st, 0);
+}
+
+static int stop_and_reap_replay(pid_t replay_pid, int *out_status) {
+    if (replay_pid <= 0) {
+        return -1;
+    }
+    (void)kill(replay_pid, SIGTERM);
+    for (int i = 0; i < 500; i++) {
+        int st = 0;
+        pid_t w = waitpid(replay_pid, &st, WNOHANG);
+        if (w == replay_pid) {
+            if (out_status != NULL) {
+                *out_status = st;
+            }
+            return 0;
+        }
+        if (w < 0 && errno != EINTR) {
+            return -1;
+        }
+        sleep_ms(10U);
+    }
+    (void)kill(replay_pid, SIGKILL);
+    int st = 0;
+    (void)waitpid(replay_pid, &st, 0);
+    return -1;
+}
+
+int standin_test_main(int argc, char **argv, const char *self_prog) {
+    const char *trace_path = NULL;
+    const char *faults_path = NULL;
+    const char *cmd_str = NULL;
+    const char *report_path = NULL;
+    const char *json_path = NULL;
+    const char *mount_path = SENSOR_PROXY_PATH;
+    const char *eof_opt = NULL;
+    const char *match_opt = NULL;
+    const char *extra_opens_opt = NULL;
+    const char *mismatch_opt = NULL;
+    uint32_t timeout_s = 10U;
+    bool verbose = false;
+
+    static const char *const k_eofs[] = {"wrap", "zero", "error"};
+    static const char *const k_matches[] = {"relaxed", "strict"};
+    static const char *const k_extras[] = {"reuse", "enodev"};
+    static const char *const k_mismatches[] = {"default", "enosys", "einval"};
+
+    for (int i = 1; i < argc; i++) {
+        const char *val = NULL;
+        if ((val = opt_val(argc, argv, &i, "--trace")) != NULL) {
+            trace_path = val;
+        } else if ((val = opt_val(argc, argv, &i, "--faults")) != NULL) {
+            faults_path = val;
+        } else if ((val = opt_val(argc, argv, &i, "--cmd")) != NULL) {
+            cmd_str = val;
+        } else if ((val = opt_val(argc, argv, &i, "--report")) != NULL) {
+            report_path = val;
+        } else if ((val = opt_val(argc, argv, &i, "--json")) != NULL) {
+            json_path = val;
+        } else if ((val = opt_val(argc, argv, &i, "--mount")) != NULL) {
+            mount_path = val;
+        } else if ((val = opt_val(argc, argv, &i, "--eof")) != NULL) {
+            if (!validate_enum_opt(val, k_eofs, 3U)) {
+                print_test_usage();
+                return 2;
+            }
+            eof_opt = val;
+        } else if ((val = opt_val(argc, argv, &i, "--match")) != NULL) {
+            if (!validate_enum_opt(val, k_matches, 2U)) {
+                print_test_usage();
+                return 2;
+            }
+            match_opt = val;
+        } else if ((val = opt_val(argc, argv, &i, "--extra-opens")) != NULL) {
+            if (!validate_enum_opt(val, k_extras, 2U)) {
+                print_test_usage();
+                return 2;
+            }
+            extra_opens_opt = val;
+        } else if ((val = opt_val(argc, argv, &i, "--on-mismatch")) != NULL) {
+            if (!validate_enum_opt(val, k_mismatches, 3U)) {
+                print_test_usage();
+                return 2;
+            }
+            mismatch_opt = val;
+        } else if ((val = opt_val(argc, argv, &i, "--timeout-s")) != NULL) {
+            char *endp = NULL;
+            errno = 0;
+            unsigned long v = strtoul(val, &endp, 10);
+            if (errno != 0 || endp == val || *endp != '\0' || v == 0UL ||
+                v > 3600UL) {
+                fprintf(stderr,
+                        "standin test: invalid --timeout-s '%s' (1..3600)\n",
+                        val);
+                return 2;
+            }
+            timeout_s = (uint32_t)v;
+        } else if (strcmp(argv[i], "-v") == 0) {
+            verbose = true;
+        } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            print_test_usage();
+            return 0;
+        } else {
+            print_test_usage();
+            return 2;
+        }
+    }
+
+    if (trace_path == NULL || faults_path == NULL || cmd_str == NULL ||
+        cmd_str[0] == '\0' || report_path == NULL) {
+        print_test_usage();
+        return 2;
+    }
+
+    /* Pre-flight validate trace and YAML before spawning child processes. */
+    matcher_t *preflight_m = NULL;
+    matcher_cfg_t mcfg = matcher_default_cfg();
+    trace_status_t tst = matcher_load(&preflight_m, trace_path, &mcfg);
+    if (tst != TRACE_OK) {
+        fprintf(stderr, "standin test: invalid trace '%s' (err=%d)\n",
+                trace_path, (int)tst);
+        return 2;
+    }
+    matcher_free(preflight_m);
+
+    fault_cfg_t fcfg;
+    char cfg_err[256];
+    if (fault_cfg_load(faults_path, &fcfg, cfg_err, sizeof(cfg_err)) != 0) {
+        fprintf(stderr, "standin test: fault YAML error: %s\n", cfg_err);
+        return 2;
+    }
+
+    struct stat sb;
+    if (lstat(mount_path, &sb) == 0) {
+        fprintf(stderr,
+                "standin test: mount path '%s' already exists; stop existing server\n",
+                mount_path);
+        return 2;
+    }
+
+    char self_exe[PATH_MAX];
+    resolve_self_exe(self_prog, self_exe, sizeof(self_exe));
+
+    char stats_path[256];
+    snprintf(stats_path, sizeof(stats_path),
+             "/tmp/standin_test_stats_%ld.txt", (long)getpid());
+    (void)unlink(stats_path);
+
+    const char *rargv[24];
+    int rargc = 0;
+    rargv[rargc++] = self_exe;
+    rargv[rargc++] = "replay";
+    rargv[rargc++] = "--trace";
+    rargv[rargc++] = trace_path;
+    rargv[rargc++] = "--mount";
+    rargv[rargc++] = mount_path;
+    rargv[rargc++] = "--faults";
+    rargv[rargc++] = faults_path;
+    rargv[rargc++] = "--stats-out";
+    rargv[rargc++] = stats_path;
+    if (eof_opt != NULL) {
+        rargv[rargc++] = "--eof";
+        rargv[rargc++] = eof_opt;
+    }
+    if (match_opt != NULL) {
+        rargv[rargc++] = "--match";
+        rargv[rargc++] = match_opt;
+    }
+    if (extra_opens_opt != NULL) {
+        rargv[rargc++] = "--extra-opens";
+        rargv[rargc++] = extra_opens_opt;
+    }
+    if (mismatch_opt != NULL) {
+        rargv[rargc++] = "--on-mismatch";
+        rargv[rargc++] = mismatch_opt;
+    }
+    if (verbose) {
+        rargv[rargc++] = "-v";
+    }
+    rargv[rargc] = NULL;
+
+    pid_t replay_pid = fork();
+    if (replay_pid < 0) {
+        perror("standin test: fork replay");
+        return 2;
+    }
+    if (replay_pid == 0) {
+        execvp(self_exe, (char *const *)rargv);
+        fprintf(stderr, "standin test: execvp('%s') replay failed: %s\n",
+                self_exe, strerror(errno));
+        _exit(127);
+    }
+
+    /* Bounded poll until replay attaches mount_path or exits early. */
+    bool mounted = false;
+    for (int i = 0; i < 500; i++) {
+        int rst = 0;
+        pid_t w = waitpid(replay_pid, &rst, WNOHANG);
+        if (w == replay_pid || w < 0) {
+            fprintf(stderr, "standin test: replay failed to start\n");
+            (void)unlink(stats_path);
+            return 2;
+        }
+        if (lstat(mount_path, &sb) == 0) {
+            mounted = true;
+            break;
+        }
+        sleep_ms(10U);
+    }
+    if (!mounted) {
+        fprintf(stderr, "standin test: mount '%s' never appeared\n", mount_path);
+        (void)stop_and_reap_replay(replay_pid, NULL);
+        (void)unlink(stats_path);
+        return 2;
+    }
+
+    struct sigaction sa_new;
+    struct sigaction sa_old;
+    memset(&sa_new, 0, sizeof(sa_new));
+    sa_new.sa_handler = on_watchdog_alarm;
+    sigemptyset(&sa_new.sa_mask);
+    sa_new.sa_flags = 0; /* Do NOT set SA_RESTART; waitpid must return EINTR. */
+    if (sigaction(SIGALRM, &sa_new, &sa_old) != 0) {
+        perror("standin test: sigaction");
+        (void)stop_and_reap_replay(replay_pid, NULL);
+        (void)unlink(stats_path);
+        return 2;
+    }
+
+    g_watchdog_fired = 0;
+    pid_t client_pid = fork();
+    if (client_pid < 0) {
+        perror("standin test: fork client");
+        (void)sigaction(SIGALRM, &sa_old, NULL);
+        (void)stop_and_reap_replay(replay_pid, NULL);
+        (void)unlink(stats_path);
+        return 2;
+    }
+    if (client_pid == 0) {
+        (void)setpgid(0, 0);
+        execl("/bin/sh", "sh", "-c", cmd_str, (char *)NULL);
+        _exit(127);
+    }
+
+    (void)alarm(timeout_s);
+    bool client_done = false;
+    bool client_timed_out = false;
+    bool replay_died = false;
+    int cst = 0;
+
+    while (!client_done) {
+        pid_t w = waitpid(-1, &cst, 0);
+        if (w == client_pid) {
+            client_done = true;
+            break;
+        }
+        if (w == replay_pid) {
+            replay_died = true;
+            break;
+        }
+        if (w == -1 && errno == EINTR) {
+            if (g_watchdog_fired) {
+                pid_t chk = waitpid(client_pid, &cst, WNOHANG);
+                if (chk == client_pid) {
+                    client_done = true;
+                    break;
+                }
+                client_timed_out = true;
+                break;
+            }
+            continue;
+        }
+        if (w == -1) {
+            break;
+        }
+    }
+    (void)alarm(0U);
+    (void)sigaction(SIGALRM, &sa_old, NULL);
+
+    int client_exit_code = 124;
+    if (!client_done) {
+        terminate_process_group(client_pid);
+        client_exit_code = client_timed_out ? 142 : 1;
+    } else if (WIFEXITED(cst)) {
+        client_exit_code = WEXITSTATUS(cst);
+    } else if (WIFSIGNALED(cst)) {
+        client_exit_code = 128 + WTERMSIG(cst);
+    }
+
+    if (replay_died) {
+        fprintf(stderr, "standin test: replay exited prematurely\n");
+        (void)unlink(stats_path);
+        return 2;
+    }
+
+    int rst = 0;
+    if (stop_and_reap_replay(replay_pid, &rst) != 0 ||
+        !WIFEXITED(rst) || WEXITSTATUS(rst) != 0) {
+        fprintf(stderr, "standin test: replay failed clean shutdown\n");
+        (void)unlink(stats_path);
+        return 2;
+    }
+
+    report_stats_t stats;
+    int read_rc = report_read_stats_file(stats_path, &stats);
+    (void)unlink(stats_path);
+    if (read_rc != 0) {
+        fprintf(stderr, "standin test: failed reading stats from '%s'\n",
+                stats_path);
+        return 2;
+    }
+
+    char fail_reason[256];
+    bool passed = report_evaluate_verdict(&fcfg,
+                                          client_exit_code,
+                                          client_timed_out,
+                                          stats.counters.mismatches,
+                                          stats.counters.unblocks,
+                                          stats.pending_remaining,
+                                          fail_reason,
+                                          sizeof(fail_reason));
+
+    report_data_t rdata;
+    memset(&rdata, 0, sizeof(rdata));
+    rdata.passed = passed;
+    rdata.scenario = fcfg.scenario;
+    rdata.trace_path = trace_path;
+    rdata.faults_path = faults_path;
+    rdata.mount_path = mount_path;
+    rdata.command = cmd_str;
+    rdata.fail_reason = fail_reason;
+    rdata.configured_timeout_s = timeout_s;
+    rdata.client_exit_code = client_exit_code;
+    rdata.client_timed_out = client_timed_out;
+    rdata.has_expect = true;
+    rdata.expect = fcfg.expect;
+    rdata.counters = stats.counters;
+    rdata.qnx_api = stats.qnx_api;
+    rdata.events = stats.events;
+    rdata.nevents = stats.nevents;
+
+    if (report_write_html_file(report_path, &rdata) != 0) {
+        fprintf(stderr, "standin test: failed writing HTML report '%s'\n",
+                report_path);
+        report_stats_free(&stats);
+        return 2;
+    }
+    if (json_path != NULL &&
+        report_write_json_file(json_path, &rdata) != 0) {
+        fprintf(stderr, "standin test: failed writing JSON report '%s'\n",
+                json_path);
+        report_stats_free(&stats);
+        return 2;
+    }
+
+    printf("standin test: verdict=%s scenario=%s client_exit=%d "
+           "requests=%llu mismatches=%llu faults=%llu unblocks=%llu "
+           "drained=%llu pending_remaining=%llu report=%s%s%s\n",
+           passed ? "PASS" : "FAIL",
+           fcfg.scenario,
+           client_exit_code,
+           (unsigned long long)stats.counters.requests_served,
+           (unsigned long long)stats.counters.mismatches,
+           (unsigned long long)stats.counters.faults_injected,
+           (unsigned long long)stats.counters.unblocks,
+           (unsigned long long)stats.counters.drained,
+           (unsigned long long)stats.pending_remaining,
+           report_path,
+           (fail_reason[0] != '\0') ? " reason=" : "",
+           (fail_reason[0] != '\0') ? fail_reason : "");
+
+    report_stats_free(&stats);
+    return passed ? 0 : 1;
+}

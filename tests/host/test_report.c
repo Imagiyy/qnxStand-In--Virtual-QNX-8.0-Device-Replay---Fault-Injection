@@ -249,10 +249,119 @@ static void test_empty_null_and_file_roundtrip(void) {
     assert(strcmp(report_fault_action_name((fault_action_t)99), "unknown") == 0);
 }
 
+static void test_verdict_evaluation(void) {
+    fault_cfg_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.expect.exit_mode = FAULT_EXIT_EXACT;
+    cfg.expect.exit_code = 0;
+    cfg.expect.max_mismatches = 0U;
+    cfg.expect.require_unblock = true;
+
+    char reason[256];
+
+    /* 1. Happy PASS case */
+    assert(report_evaluate_verdict(&cfg, 0, false, 0ULL, 1ULL, 0ULL,
+                                   reason, sizeof(reason)));
+    assert(reason[0] == '\0');
+
+    /* 2. Watchdog fired MUST fail even if exit code would pass nonzero expect */
+    fault_cfg_t nz_cfg = cfg;
+    nz_cfg.expect.exit_mode = FAULT_EXIT_NONZERO;
+    nz_cfg.expect.require_unblock = false;
+    assert(!report_evaluate_verdict(&nz_cfg, 143, true, 0ULL, 0ULL, 0ULL,
+                                    reason, sizeof(reason)));
+    assert(strstr(reason, "watchdog timeout reached") != NULL);
+
+    /* 3. Exact exit mismatch */
+    assert(!report_evaluate_verdict(&cfg, 1, false, 0ULL, 1ULL, 0ULL,
+                                    reason, sizeof(reason)));
+    assert(strstr(reason, "client exit 1 != expected 0") != NULL);
+
+    /* 4. Nonzero expect but client exited 0 */
+    assert(!report_evaluate_verdict(&nz_cfg, 0, false, 0ULL, 0ULL, 0ULL,
+                                    reason, sizeof(reason)));
+    assert(strstr(reason, "expected nonzero") != NULL);
+
+    /* 5. Mismatches > max_mismatches */
+    cfg.expect.max_mismatches = 1U;
+    assert(!report_evaluate_verdict(&cfg, 0, false, 2ULL, 1ULL, 0ULL,
+                                    reason, sizeof(reason)));
+    assert(strstr(reason, "mismatches 2 > max_mismatches 1") != NULL);
+
+    /* 6. require_unblock unmet */
+    cfg.expect.max_mismatches = 0U;
+    assert(!report_evaluate_verdict(&cfg, 0, false, 0ULL, 0ULL, 0ULL,
+                                    reason, sizeof(reason)));
+    assert(strstr(reason, "require_unblock=true but unblocks=0") != NULL);
+
+    /* 7. Remaining parked rcvids after shutdown */
+    assert(!report_evaluate_verdict(&cfg, 0, false, 0ULL, 1ULL, 2ULL,
+                                    reason, sizeof(reason)));
+    assert(strstr(reason, "2 parked rcvids") != NULL);
+
+    /* 8. Combined watchdog + require_unblock unmet */
+    assert(!report_evaluate_verdict(&cfg, 137, true, 1ULL, 0ULL, 0ULL,
+                                    reason, sizeof(reason)));
+    assert(strstr(reason, "watchdog timeout reached") != NULL);
+    assert(strstr(reason, "mismatches 1 > max_mismatches 0") != NULL);
+    assert(strstr(reason, "require_unblock=true but unblocks=0") != NULL);
+}
+
+static void test_stats_roundtrip(void) {
+    report_event_t evs[2] = {
+        {.seq = 0U, .ocb_id = 1U, .op = TRACE_OP_READ, .dcmd = 16U,
+         .ret = 16, .err = 0, .matched = true, .fault_action = FAULT_ACT_DELAY,
+         .rule_line = 8U, .configured_ms = 150U, .detail = "a|b\nc"},
+        {.seq = 1U, .ocb_id = 1U, .op = TRACE_OP_DEVCTL, .dcmd = 0x40140501U,
+         .ret = -1, .err = 5, .matched = false, .fault_action = FAULT_ACT_ERRNO,
+         .rule_line = 12U, .configured_ms = 0U, .detail = ""}
+    };
+    report_stats_t in;
+    memset(&in, 0, sizeof(in));
+    in.counters.requests_served = 9ULL;
+    in.counters.read_ops = 6ULL;
+    in.counters.devctl_ops = 1ULL;
+    in.counters.mismatches = 1ULL;
+    in.counters.faults_injected = 2ULL;
+    in.counters.faults_delay = 1ULL;
+    in.counters.faults_errno = 1ULL;
+    in.counters.unblocks = 1ULL;
+    in.counters.drained = 0ULL;
+    in.qnx_api.io_read = 6ULL;
+    in.qnx_api.msg_reply = 6ULL;
+    in.qnx_api.resmgr_attach = 1ULL;
+    in.pending_remaining = 0ULL;
+    in.events = evs;
+    in.nevents = 2U;
+
+    const char *p = "build/host/tmp_stats_roundtrip.txt";
+    assert(report_write_stats_file(p, &in) == 0);
+
+    report_stats_t out;
+    assert(report_read_stats_file(p, &out) == 0);
+    assert(out.counters.requests_served == 9ULL);
+    assert(out.counters.read_ops == 6ULL);
+    assert(out.counters.faults_delay == 1ULL);
+    assert(out.counters.unblocks == 1ULL);
+    assert(out.qnx_api.io_read == 6ULL);
+    assert(out.qnx_api.resmgr_attach == 1ULL);
+    assert(out.pending_remaining == 0ULL);
+    assert(out.nevents == 2U);
+    assert(out.events[0].seq == 0U && out.events[0].dcmd == 16U);
+    assert(out.events[0].fault_action == FAULT_ACT_DELAY);
+    assert(out.events[0].configured_ms == 150U);
+    assert(strcmp(out.events[0].detail, "a b c") == 0);
+    assert(out.events[1].op == TRACE_OP_DEVCTL && !out.events[1].matched);
+    assert(out.events[1].detail[0] == '\0');
+    report_stats_free(&out);
+}
+
 int main(void) {
     test_golden_files();
     test_fail_banner_and_escaping();
     test_empty_null_and_file_roundtrip();
+    test_verdict_evaluation();
+    test_stats_roundtrip();
     printf("test_report: all tests passed\n");
     return 0;
 }

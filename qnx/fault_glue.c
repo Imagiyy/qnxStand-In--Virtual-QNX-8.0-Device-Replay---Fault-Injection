@@ -103,3 +103,11 @@ uint32_t fault_glue_injected_total(const fault_glue_t *fg) {
     return (fg != NULL && fg->eng != NULL) ? fg->eng->injected_total : 0U;
 }
 
+uint32_t fault_glue_injected_by_action(const fault_glue_t *fg,
+                                       fault_action_t act) {
+    if (fg == NULL || fg->eng == NULL || (unsigned)act >= 6U) {
+        return 0U;
+    }
+    return fg->eng->injected_by_action[(unsigned)act];
+}
+

@@ -103,5 +103,32 @@ int report_write_html(FILE *fp, const report_data_t *data);
 int report_write_json_file(const char *path, const report_data_t *data);
 int report_write_html_file(const char *path, const report_data_t *data);
 
+typedef struct report_stats {
+    report_counters_t       counters;
+    report_qnx_api_counts_t qnx_api;
+    uint64_t                pending_remaining;
+    report_event_t         *events;
+    size_t                  nevents;
+} report_stats_t;
+
+/*
+ * Pure verdict evaluator shared by host tests and `standin test`:
+ * - Fails if watchdog fired (reason notes watchdog), client exit mismatches
+ *   expect:, mismatches > max_mismatches, require_unblock is unmet, or
+ *   parked rcvids remain after shutdown.
+ */
+bool report_evaluate_verdict(const fault_cfg_t *fcfg,
+                             int client_exit_code,
+                             bool client_timed_out,
+                             uint64_t mismatches,
+                             uint64_t unblocks,
+                             uint64_t pending_remaining,
+                             char *reason_buf,
+                             size_t reason_cap);
+
+int  report_write_stats_file(const char *path, const report_stats_t *st);
+int  report_read_stats_file(const char *path, report_stats_t *out);
+void report_stats_free(report_stats_t *st);
+
 #endif /* CORE_REPORT_H */
 

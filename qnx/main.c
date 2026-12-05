@@ -9,6 +9,7 @@
 
 int standin_record_main(int argc, char **argv);
 int standin_replay_main(int argc, char **argv);
+int standin_test_main(int argc, char **argv, const char *self_prog);
 
 static const char *op_str(uint8_t op) {
     switch (op) {
@@ -103,7 +104,7 @@ static int standin_dump_main(int argc, char **argv) {
 
 static void print_main_usage(void) {
     fprintf(stderr,
-            "Usage: standin <record|replay|dump> [options]\n");
+            "Usage: standin <record|replay|dump|test> [options]\n");
 }
 
 int main(int argc, char **argv) {
@@ -120,6 +121,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "dump") == 0) {
         return standin_dump_main(argc - 1, argv + 1);
+    }
+    if (strcmp(argv[1], "test") == 0) {
+        return standin_test_main(argc - 1, argv + 1, argv[0]);
     }
     if (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
         print_main_usage();
