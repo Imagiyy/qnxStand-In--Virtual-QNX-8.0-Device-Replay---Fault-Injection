@@ -1,0 +1,9 @@
+scenario: "sensor_hang_on_second_read"
+seed: 1
+expect:
+  client_exit: 0
+  max_mismatches: 0
+  require_unblock: true
+rules:
+  - match: { op: READ, occurrence: 2 }
+    action: hang

@@ -106,6 +106,13 @@ static void test_line_numbered_errors(void) {
     assert(fault_cfg_parse_str(bad_action, &cfg, err, sizeof(err)) != 0);
     assert(strstr(err, "line 4:") != NULL);
 
+    const char *bad_key =
+        "scenario: bad_key\n"
+        "bogus_key: 1\n"
+        "rules:\n";
+    assert(fault_cfg_parse_str(bad_key, &cfg, err, sizeof(err)) != 0);
+    assert(strstr(err, "line 2:") != NULL);
+
     const char *bad_anchor =
         "scenario: &anch bad\n"
         "rules:\n";
@@ -119,6 +126,39 @@ static void test_line_numbered_errors(void) {
         "    action: errno\n";
     assert(fault_cfg_parse_str(missing_value, &cfg, err, sizeof(err)) != 0);
     assert(strstr(err, "line 3:") != NULL || strstr(err, "line 4:") != NULL);
+
+    /* Exceeding FAULT_MAX_RULES yields line-numbered error */
+    char too_many[8192];
+    size_t pos = (size_t)snprintf(too_many, sizeof(too_many),
+                                  "scenario: overflow\nrules:\n");
+    for (size_t i = 0U; i <= FAULT_MAX_RULES; i++) {
+        pos += (size_t)snprintf(too_many + pos, sizeof(too_many) - pos,
+                                "  - match: { op: READ, occurrence: %zu }\n"
+                                "    action: hang\n",
+                                i + 1U);
+    }
+    assert(fault_cfg_parse_str(too_many, &cfg, err, sizeof(err)) != 0);
+    assert(strncmp(err, "line ", 5U) == 0);
+    assert(strstr(err, "too many rules") != NULL);
+}
+
+static void test_fault_suite_files(void) {
+    static const char *const files[] = {
+        "faults/delay.yaml",
+        "faults/hang.yaml",
+        "faults/errno_eio.yaml",
+        "faults/corrupt_vanish.yaml"
+    };
+    char err[256];
+    for (size_t i = 0U; i < sizeof(files) / sizeof(files[0]); i++) {
+        fault_cfg_t cfg;
+        assert(fault_cfg_load(files[i], &cfg, err, sizeof(err)) == 0);
+        size_t warnings = 0U;
+        assert(fault_cfg_check_against_trace(
+                   &cfg, "tests/data/sensor_session.bin",
+                   stderr, &warnings) == 0);
+        assert(warnings == 0U);
+    }
 }
 
 static void test_check_against_trace(void) {
@@ -157,9 +197,18 @@ static void test_fuzz_mutations(void) {
     char buf[1024];
     char err[256];
     fault_cfg_t cfg;
-    uint32_t rng = 0xCAFEBABEU;
+    const uint32_t init_seed = 0xCAFEBABEU;
+    uint32_t rng = init_seed;
+    size_t iters = 500U;
+    const char *env_iters = getenv("STANDIN_FUZZ_ITERS");
+    if (env_iters != NULL && *env_iters != '\0') {
+        unsigned long v = strtoul(env_iters, NULL, 10);
+        if (v > 0UL) {
+            iters = (size_t)v;
+        }
+    }
 
-    for (size_t iter = 0U; iter < 500U; iter++) {
+    for (size_t iter = 0U; iter < iters; iter++) {
         memcpy(buf, SAMPLE_YAML, base_len + 1U);
         size_t n_mut = 1U + (xorshift(&rng) % 4U);
         for (size_t m = 0U; m < n_mut; m++) {
@@ -174,15 +223,27 @@ static void test_fuzz_mutations(void) {
             }
         }
         buf[base_len] = '\0';
-        (void)fault_cfg_parse_str(buf, &cfg, err, sizeof(err));
+        int rc = fault_cfg_parse_str(buf, &cfg, err, sizeof(err));
+        if (rc != 0 && err[0] == '\0') {
+            fprintf(stderr, "FUZZ FAILURE seed=0x%08x iter=%zu\n",
+                    init_seed, iter);
+            abort();
+        }
     }
 
     /* Truncation fuzzing at every prefix */
     for (size_t cut = 0U; cut <= base_len; cut++) {
         memcpy(buf, SAMPLE_YAML, cut);
         buf[cut] = '\0';
-        (void)fault_cfg_parse_str(buf, &cfg, err, sizeof(err));
+        int rc = fault_cfg_parse_str(buf, &cfg, err, sizeof(err));
+        if (rc != 0 && err[0] == '\0') {
+            fprintf(stderr, "TRUNC FUZZ FAILURE seed=0x%08x cut=%zu\n",
+                    init_seed, cut);
+            abort();
+        }
     }
+    printf("test_fault_cfg: fuzz %zu mutations + %zu truncations OK (seed=0x%08x)\n",
+           iters, base_len + 1U, init_seed);
 }
 
 int main(void) {
@@ -190,6 +251,7 @@ int main(void) {
     test_nonzero_exit_and_symbolic_errnos();
     test_line_numbered_errors();
     test_check_against_trace();
+    test_fault_suite_files();
     test_fuzz_mutations();
     printf("test_fault_cfg: all tests passed\n");
     return 0;

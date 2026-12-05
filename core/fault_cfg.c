@@ -734,19 +734,22 @@ int fault_cfg_check_against_trace(const fault_cfg_t *cfg,
     size_t warnings = 0U;
     for (size_t i = 0U; i < cfg->nrules; i++) {
         const fault_rule_t *rule = &cfg->rules[i];
-        bool unreachable = (counts[i] == 0U);
-        if (!unreachable &&
-            (rule->match.sel_kind == FAULT_SEL_OCCURRENCE ||
-             rule->match.sel_kind == FAULT_SEL_RANGE) &&
-            counts[i] < rule->match.sel_arg1) {
-            unreachable = true;
-        }
-        if (unreachable) {
+        if (counts[i] == 0U) {
             warnings++;
             if (warn_fp != NULL) {
                 fprintf(warn_fp,
-                        "warning: rule at line %u cannot fire "
-                        "(matched %u record(s), needs >= %u)\n",
+                        "warning: rule at line %u can never fire "
+                        "(op/dcmd/ocb never appears in trace)\n",
+                        rule->line_no);
+            }
+        } else if ((rule->match.sel_kind == FAULT_SEL_OCCURRENCE ||
+                    rule->match.sel_kind == FAULT_SEL_RANGE) &&
+                   counts[i] < rule->match.sel_arg1) {
+            warnings++;
+            if (warn_fp != NULL) {
+                fprintf(warn_fp,
+                        "warning: rule at line %u exceeds recorded count "
+                        "(%u < %u); fires only if client reads past the trace (eof=wrap)\n",
                         rule->line_no, counts[i], rule->match.sel_arg1);
             }
         }
