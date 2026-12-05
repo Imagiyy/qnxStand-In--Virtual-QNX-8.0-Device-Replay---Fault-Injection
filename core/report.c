@@ -738,6 +738,7 @@ static void append_reason(strbuf_t *sb, const char *fmt, ...) {
 bool report_evaluate_verdict(const fault_cfg_t *fcfg,
                              int client_exit_code,
                              bool client_timed_out,
+                             const char *watchdog_sig,
                              uint64_t mismatches,
                              uint64_t unblocks,
                              uint64_t pending_remaining,
@@ -765,7 +766,11 @@ bool report_evaluate_verdict(const fault_cfg_t *fcfg,
     sb_init(&sb);
 
     if (client_timed_out) {
-        append_reason(&sb, "watchdog timeout reached");
+        if (watchdog_sig != NULL && watchdog_sig[0] != '\0') {
+            append_reason(&sb, "watchdog timeout reached (%s)", watchdog_sig);
+        } else {
+            append_reason(&sb, "watchdog timeout reached");
+        }
     } else if (fcfg->expect.exit_mode == FAULT_EXIT_NONZERO) {
         if (client_exit_code == 0) {
             append_reason(&sb, "client exited 0 (expected nonzero)");

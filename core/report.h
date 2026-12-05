@@ -120,6 +120,7 @@ typedef struct report_stats {
 bool report_evaluate_verdict(const fault_cfg_t *fcfg,
                              int client_exit_code,
                              bool client_timed_out,
+                             const char *watchdog_sig,
                              uint64_t mismatches,
                              uint64_t unblocks,
                              uint64_t pending_remaining,

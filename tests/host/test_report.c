@@ -260,7 +260,7 @@ static void test_verdict_evaluation(void) {
     char reason[256];
 
     /* 1. Happy PASS case */
-    assert(report_evaluate_verdict(&cfg, 0, false, 0ULL, 1ULL, 0ULL,
+    assert(report_evaluate_verdict(&cfg, 0, false, NULL, 0ULL, 1ULL, 0ULL,
                                    reason, sizeof(reason)));
     assert(reason[0] == '\0');
 
@@ -268,41 +268,41 @@ static void test_verdict_evaluation(void) {
     fault_cfg_t nz_cfg = cfg;
     nz_cfg.expect.exit_mode = FAULT_EXIT_NONZERO;
     nz_cfg.expect.require_unblock = false;
-    assert(!report_evaluate_verdict(&nz_cfg, 143, true, 0ULL, 0ULL, 0ULL,
-                                    reason, sizeof(reason)));
-    assert(strstr(reason, "watchdog timeout reached") != NULL);
+    assert(!report_evaluate_verdict(&nz_cfg, 143, true, "SIGTERM",
+                                    0ULL, 0ULL, 0ULL, reason, sizeof(reason)));
+    assert(strstr(reason, "watchdog timeout reached (SIGTERM)") != NULL);
 
     /* 3. Exact exit mismatch */
-    assert(!report_evaluate_verdict(&cfg, 1, false, 0ULL, 1ULL, 0ULL,
+    assert(!report_evaluate_verdict(&cfg, 1, false, NULL, 0ULL, 1ULL, 0ULL,
                                     reason, sizeof(reason)));
     assert(strstr(reason, "client exit 1 != expected 0") != NULL);
 
     /* 4. Nonzero expect but client exited 0 */
-    assert(!report_evaluate_verdict(&nz_cfg, 0, false, 0ULL, 0ULL, 0ULL,
+    assert(!report_evaluate_verdict(&nz_cfg, 0, false, NULL, 0ULL, 0ULL, 0ULL,
                                     reason, sizeof(reason)));
     assert(strstr(reason, "expected nonzero") != NULL);
 
     /* 5. Mismatches > max_mismatches */
     cfg.expect.max_mismatches = 1U;
-    assert(!report_evaluate_verdict(&cfg, 0, false, 2ULL, 1ULL, 0ULL,
+    assert(!report_evaluate_verdict(&cfg, 0, false, NULL, 2ULL, 1ULL, 0ULL,
                                     reason, sizeof(reason)));
     assert(strstr(reason, "mismatches 2 > max_mismatches 1") != NULL);
 
     /* 6. require_unblock unmet */
     cfg.expect.max_mismatches = 0U;
-    assert(!report_evaluate_verdict(&cfg, 0, false, 0ULL, 0ULL, 0ULL,
+    assert(!report_evaluate_verdict(&cfg, 0, false, NULL, 0ULL, 0ULL, 0ULL,
                                     reason, sizeof(reason)));
     assert(strstr(reason, "require_unblock=true but unblocks=0") != NULL);
 
     /* 7. Remaining parked rcvids after shutdown */
-    assert(!report_evaluate_verdict(&cfg, 0, false, 0ULL, 1ULL, 2ULL,
+    assert(!report_evaluate_verdict(&cfg, 0, false, NULL, 0ULL, 1ULL, 2ULL,
                                     reason, sizeof(reason)));
     assert(strstr(reason, "2 parked rcvids") != NULL);
 
-    /* 8. Combined watchdog + require_unblock unmet */
-    assert(!report_evaluate_verdict(&cfg, 137, true, 1ULL, 0ULL, 0ULL,
-                                    reason, sizeof(reason)));
-    assert(strstr(reason, "watchdog timeout reached") != NULL);
+    /* 8. Combined watchdog (escalated SIGKILL) + require_unblock unmet */
+    assert(!report_evaluate_verdict(&cfg, 137, true, "SIGTERM -> SIGKILL",
+                                    1ULL, 0ULL, 0ULL, reason, sizeof(reason)));
+    assert(strstr(reason, "watchdog timeout reached (SIGTERM -> SIGKILL)") != NULL);
     assert(strstr(reason, "mismatches 1 > max_mismatches 0") != NULL);
     assert(strstr(reason, "require_unblock=true but unblocks=0") != NULL);
 }

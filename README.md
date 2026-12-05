@@ -65,6 +65,21 @@ sleep 1
 slay standin; sleep 1; slay -f standin
 ```
 
+## Automated CI Runner: `standin test` (M6c)
+
+- **Design constraint:** Replay/record Resource Managers use **no blocking calls in I/O handlers** (`delay` and `hang` faults park requests on a mutex-guarded pending queue and return `_RESMGR_NOREPLY` immediately).
+- **Binary resolution:** `standin test` locates the `standin` binary via `--standin-bin <path>` if provided, otherwise `/proc/self/exefile` (QNX) / `/proc/self/exe`, with fallback to `argv[0]` / `PATH`.
+- **Exit codes:**
+  - `0`: Scenario `PASS` (`expect:` satisfied, `mismatches <= max_mismatches`, zero parked `rcvid`s remaining).
+  - `1`: Scenario `FAIL` (writes HTML/JSON reports showing verdict reason prominently on the banner).
+  - `2`: Harness error (bad CLI args, trace/YAML parse error, mount collision, replay startup failure, or report write failure; **exit `2` writes no report**).
+
+```sh
+/tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/hang_read3.yaml \
+  --cmd "/tmp/demo_client --robust /dev/sensor0" \
+  --report /tmp/pass.html --json /tmp/pass.json --timeout-s 5
+```
+
 ## Prior Art
 
 - Linux `umockdev` (`LD_PRELOAD`-based, Linux-only).

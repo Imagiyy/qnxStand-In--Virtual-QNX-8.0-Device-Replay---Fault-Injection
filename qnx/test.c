@@ -41,8 +41,8 @@ static void print_test_usage(void) {
     fprintf(stderr,
             "Usage: standin test --trace <trace.bin> --faults <faults.yaml> "
             "--cmd \"<client>\" --report <out.html> [--json <out.json>] "
-            "[--mount <path>] [--eof wrap|zero|error] [--match relaxed|strict] "
-            "[--extra-opens reuse|enodev] "
+            "[--standin-bin <path>] [--mount <path>] [--eof wrap|zero|error] "
+            "[--match relaxed|strict] [--extra-opens reuse|enodev] "
             "[--on-mismatch default|enosys|einval] "
             "[--timeout-s <N>] [-v]\n");
 }
@@ -65,7 +65,15 @@ static void sleep_ms(uint32_t ms) {
     (void)nanosleep(&ts, NULL);
 }
 
-static void resolve_self_exe(const char *fallback, char *buf, size_t cap) {
+static void resolve_self_exe(const char *override_bin, const char *fallback,
+                             char *buf, size_t cap, const char **out_src) {
+    if (override_bin != NULL) {
+        snprintf(buf, cap, "%s", override_bin);
+        if (out_src != NULL) {
+            *out_src = "--standin-bin";
+        }
+        return;
+    }
 #ifdef __QNXNTO__
     FILE *fp = fopen("/proc/self/exefile", "rb");
     if (fp != NULL) {
@@ -79,7 +87,11 @@ static void resolve_self_exe(const char *fallback, char *buf, size_t cap) {
                 buf[--nr] = '\0';
             }
             struct stat st;
-            if (buf[0] != '\0' && stat(buf, &st) == 0) {
+            if (buf[0] != '\0' && stat(buf, &st) == 0 &&
+                access(buf, X_OK) == 0) {
+                if (out_src != NULL) {
+                    *out_src = "/proc/self/exefile";
+                }
                 return;
             }
         }
@@ -88,10 +100,16 @@ static void resolve_self_exe(const char *fallback, char *buf, size_t cap) {
     ssize_t n = readlink("/proc/self/exe", buf, cap - 1U);
     if (n > 0 && (size_t)n < cap) {
         buf[n] = '\0';
+        if (out_src != NULL) {
+            *out_src = "/proc/self/exe";
+        }
         return;
     }
 #endif
     snprintf(buf, cap, "%s", (fallback != NULL) ? fallback : "standin");
+    if (out_src != NULL) {
+        *out_src = "argv[0]/PATH fallback";
+    }
 }
 
 static bool validate_enum_opt(const char *val, const char *const *allowed,
@@ -104,21 +122,37 @@ static bool validate_enum_opt(const char *val, const char *const *allowed,
     return false;
 }
 
-static void terminate_process_group(pid_t pgid_pid) {
+static int terminate_process_group(pid_t pgid_pid, int *out_status,
+                                   bool *out_used_sigkill) {
+    if (out_used_sigkill != NULL) {
+        *out_used_sigkill = false;
+    }
     if (pgid_pid <= 0) {
-        return;
+        return -1;
     }
     (void)kill(-pgid_pid, SIGTERM);
     for (int i = 0; i < 30; i++) {
         int st = 0;
         if (waitpid(pgid_pid, &st, WNOHANG) == pgid_pid) {
-            return;
+            if (out_status != NULL) {
+                *out_status = st;
+            }
+            return 0;
         }
         sleep_ms(10U);
     }
+    if (out_used_sigkill != NULL) {
+        *out_used_sigkill = true;
+    }
     (void)kill(-pgid_pid, SIGKILL);
     int st = 0;
-    (void)waitpid(pgid_pid, &st, 0);
+    if (waitpid(pgid_pid, &st, 0) == pgid_pid) {
+        if (out_status != NULL) {
+            *out_status = st;
+        }
+        return 0;
+    }
+    return -1;
 }
 
 static int stop_and_reap_replay(pid_t replay_pid, int *out_status) {
@@ -152,6 +186,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     const char *cmd_str = NULL;
     const char *report_path = NULL;
     const char *json_path = NULL;
+    const char *standin_bin = NULL;
     const char *mount_path = SENSOR_PROXY_PATH;
     const char *eof_opt = NULL;
     const char *match_opt = NULL;
@@ -177,6 +212,12 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
             report_path = val;
         } else if ((val = opt_val(argc, argv, &i, "--json")) != NULL) {
             json_path = val;
+        } else if ((val = opt_val(argc, argv, &i, "--standin-bin")) != NULL) {
+            if (val[0] == '\0') {
+                print_test_usage();
+                return 2;
+            }
+            standin_bin = val;
         } else if ((val = opt_val(argc, argv, &i, "--mount")) != NULL) {
             mount_path = val;
         } else if ((val = opt_val(argc, argv, &i, "--eof")) != NULL) {
@@ -259,7 +300,13 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     }
 
     char self_exe[PATH_MAX];
-    resolve_self_exe(self_prog, self_exe, sizeof(self_exe));
+    const char *exe_src = NULL;
+    resolve_self_exe(standin_bin, self_prog, self_exe, sizeof(self_exe),
+                     &exe_src);
+    if (verbose) {
+        fprintf(stderr, "standin test: using standin binary '%s' (%s)\n",
+                self_exe, exe_src);
+    }
 
     char stats_path[256];
     snprintf(stats_path, sizeof(stats_path),
@@ -398,9 +445,23 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     (void)sigaction(SIGALRM, &sa_old, NULL);
 
     int client_exit_code = 124;
+    const char *watchdog_sig = NULL;
     if (!client_done) {
-        terminate_process_group(client_pid);
-        client_exit_code = client_timed_out ? 142 : 1;
+        bool used_sigkill = false;
+        int term_cst = 0;
+        int trc = terminate_process_group(client_pid, &term_cst, &used_sigkill);
+        if (trc == 0) {
+            if (WIFEXITED(term_cst)) {
+                client_exit_code = WEXITSTATUS(term_cst);
+            } else if (WIFSIGNALED(term_cst)) {
+                client_exit_code = 128 + WTERMSIG(term_cst);
+            }
+        } else {
+            client_exit_code = 124;
+        }
+        if (client_timed_out) {
+            watchdog_sig = used_sigkill ? "SIGTERM -> SIGKILL" : "SIGTERM";
+        }
     } else if (WIFEXITED(cst)) {
         client_exit_code = WEXITSTATUS(cst);
     } else if (WIFSIGNALED(cst)) {
@@ -434,6 +495,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     bool passed = report_evaluate_verdict(&fcfg,
                                           client_exit_code,
                                           client_timed_out,
+                                          watchdog_sig,
                                           stats.counters.mismatches,
                                           stats.counters.unblocks,
                                           stats.pending_remaining,
