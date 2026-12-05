@@ -1,0 +1,42 @@
+/*
+ * trace.h - Portable C11 binary trace reader, writer, codec, and JSONL dumper.
+ */
+#ifndef CORE_TRACE_H
+#define CORE_TRACE_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "standin_trace.h"
+
+typedef struct trace_writer trace_writer_t;
+typedef struct trace_reader trace_reader_t;
+
+trace_status_t trace_encode_header(uint8_t out[TRACE_HEADER_SIZE],
+                                   const trace_header_t *hdr);
+trace_status_t trace_decode_header(const uint8_t in[TRACE_HEADER_SIZE],
+                                   trace_header_t *hdr);
+
+trace_status_t trace_encode_record(uint8_t *buf, size_t cap,
+                                   const trace_record_t *rec,
+                                   size_t *out_size);
+trace_status_t trace_decode_record(const uint8_t *buf, size_t len,
+                                   trace_record_t *rec, size_t *consumed);
+
+trace_status_t trace_writer_open(trace_writer_t **out_w, const char *path,
+                                 uint64_t wall_start_ns);
+trace_status_t trace_writer_append(trace_writer_t *w,
+                                   const trace_record_t *rec);
+trace_status_t trace_writer_close(trace_writer_t *w);
+
+trace_status_t trace_reader_open(trace_reader_t **out_r, const char *path,
+                                 trace_header_t *hdr);
+trace_status_t trace_reader_next(trace_reader_t *r, trace_record_t *rec);
+void           trace_reader_close(trace_reader_t *r);
+
+void           trace_record_free(trace_record_t *rec);
+trace_status_t trace_dump_json_line(FILE *fp, const trace_record_t *rec);
+
+#endif /* CORE_TRACE_H */
+
