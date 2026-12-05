@@ -9,6 +9,7 @@
 
 #include "fault_cfg.h"
 #include "fault_engine.h"
+#include "matcher.h"
 
 static void test_selectors_and_filters(void) {
     const char *yaml =
@@ -191,11 +192,49 @@ static void test_independent_counters_after_earlier_fire(void) {
     }
 }
 
+static void test_errno_preserves_matcher_cursor(void) {
+    const char *yaml =
+        "scenario: errno_cursor\n"
+        "rules:\n"
+        "  - match: { op: READ, occurrence: 1 }\n"
+        "    action: errno\n"
+        "    value: EIO\n";
+    fault_cfg_t cfg;
+    char err[256];
+    assert(fault_cfg_parse_str(yaml, &cfg, err, sizeof(err)) == 0);
+
+    matcher_cfg_t mcfg = matcher_default_cfg();
+    matcher_t *m = NULL;
+    assert(matcher_load(&m, "tests/data/sensor_session.bin", &mcfg) == TRACE_OK);
+    matcher_session_t *sess = NULL;
+    matcher_decision_t mdec;
+    assert(matcher_bind_open(m, 0U, &sess, &mdec) == 0);
+
+    fault_engine_t eng;
+    fault_engine_init(&eng, &cfg);
+
+    /* Request 1: errno fault fires BEFORE matcher_match_read -> cursor stays at 0 */
+    fault_req_t req = {.op = TRACE_OP_READ, .ocb_id = matcher_session_id(sess)};
+    fault_decision_t fdec;
+    fault_engine_eval(&eng, &req, &fdec);
+    assert(fdec.triggered && fdec.action == FAULT_ACT_ERRNO && fdec.err_value == EIO);
+
+    /* Next read: no fault triggers, so matcher returns sample 0 (64 bytes) */
+    fault_engine_eval(&eng, &req, &fdec);
+    assert(!fdec.triggered);
+    matcher_match_read(sess, 64U, &mdec);
+    assert(mdec.matched && mdec.nbytes == 64U && mdec.rec_seq == 9U);
+
+    matcher_session_free(sess);
+    matcher_free(m);
+}
+
 int main(void) {
     test_selectors_and_filters();
     test_corrupt_modes_and_determinism();
     test_expect_eval();
     test_independent_counters_after_earlier_fire();
+    test_errno_preserves_matcher_cursor();
     printf("test_fault_engine: all tests passed\n");
     return 0;
 }

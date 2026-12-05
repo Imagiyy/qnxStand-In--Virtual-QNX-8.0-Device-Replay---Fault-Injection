@@ -264,6 +264,15 @@ uint32_t matcher_session_id(const matcher_session_t *sess) {
     return (sess != NULL) ? sess->session_id : 0U;
 }
 
+uint32_t matcher_peek_next_session_id(const matcher_t *m) {
+    if (m == NULL || m->nsessions == 0U) {
+        return 0U;
+    }
+    size_t idx = (m->next_session < m->nsessions) ? m->next_session
+                                                  : (m->nsessions - 1U);
+    return m->sessions[idx].ocb_id;
+}
+
 static void init_decision(matcher_decision_t *dec) {
     memset(dec, 0, sizeof(*dec));
     dec->matched = false;

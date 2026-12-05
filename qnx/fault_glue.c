@@ -72,17 +72,19 @@ void fault_glue_eval(fault_glue_t *fg, uint8_t op, uint32_t dcmd,
     fault_engine_eval(fg->eng, &req, dec);
 
     if (dec->triggered) {
-        if (dec->action == FAULT_ACT_ERRNO || dec->action == FAULT_ACT_CORRUPT) {
+        if (dec->action == FAULT_ACT_ERRNO ||
+            dec->action == FAULT_ACT_CORRUPT ||
+            dec->action == FAULT_ACT_DELAY) {
             if (fg->verbose) {
                 fprintf(stderr,
                         "standin fault: action=%s op=%u dcmd=0x%08x ocb=%u "
-                        "line=%u\n",
+                        "ms=%u line=%u\n",
                         action_name(dec->action), (unsigned)op, dcmd,
-                        ocb_id, dec->rule_line);
+                        ocb_id, dec->delay_ms, dec->rule_line);
             }
         } else {
             fprintf(stderr,
-                    "standin fault: action=%s at line %u not wired yet (b2-b4)\n",
+                    "standin fault: action=%s at line %u not wired yet (b3-b4)\n",
                     action_name(dec->action), dec->rule_line);
         }
     }

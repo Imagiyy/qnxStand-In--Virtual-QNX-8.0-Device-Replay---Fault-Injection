@@ -18,12 +18,15 @@ typedef struct replay_ocb replay_ocb_t;
 
 #include <sys/iofunc.h>
 #include <sys/dispatch.h>
+#include <sys/neutrino.h>
 
 #include "fault_cfg.h"
 #include "fault_engine.h"
 #include "matcher.h"
 
-typedef struct fault_glue fault_glue_t;
+typedef struct fault_glue    fault_glue_t;
+typedef struct pending_queue pending_queue_t;
+
 fault_glue_t *fault_glue_create(const fault_cfg_t *cfg, bool verbose);
 void          fault_glue_destroy(fault_glue_t *fg);
 void          fault_glue_eval(fault_glue_t *fg, uint8_t op, uint32_t dcmd,
@@ -36,6 +39,20 @@ void          fault_glue_record_good_read(fault_glue_t *fg, const uint8_t *buf,
                                           uint32_t len);
 uint32_t      fault_glue_injected_total(const fault_glue_t *fg);
 
+pending_queue_t *pending_queue_create(int pulse_coid, int pulse_code);
+void             pending_queue_free(pending_queue_t *q);
+void             pending_queue_stats(const pending_queue_t *q, uint64_t *delays,
+                                     uint64_t *unblocks, uint64_t *drained,
+                                     uint64_t *stale_pulses);
+int              pending_arm_delay_iov(pending_queue_t *q, int rcvid,
+                                       uint8_t op, long reply_status,
+                                       const void *hdr, size_t hdr_len,
+                                       const void *data, size_t data_len,
+                                       void *ocb, uint32_t delay_ms);
+int              pending_handle_pulse(pending_queue_t *q, uint64_t id);
+bool             pending_handle_unblock(pending_queue_t *q, int rcvid);
+void             pending_drain_shutdown(pending_queue_t *q);
+
 #define UNUSED(x) ((void)(x))
 #define REPLAY_MAX_IO TRACE_MAX_PAYLOAD
 
@@ -47,6 +64,7 @@ struct replay_ocb {
 
 static matcher_t *g_matcher = NULL;
 static fault_glue_t *g_fault_glue = NULL;
+static pending_queue_t *g_pending_q = NULL;
 static matcher_session_t *g_pending_session = NULL;
 static bool g_pending_has_session = false;
 static bool g_verbose = false;
@@ -96,22 +114,23 @@ static int replay_io_open(resmgr_context_t *ctp, io_open_t *msg,
         return iofunc_open_default(ctp, msg, attr, extra);
     }
 
+    /* Evaluate OPEN fault BEFORE matcher_bind_open so errno does not consume a session. */
+    if (g_fault_glue != NULL) {
+        fault_decision_t fdec;
+        fault_glue_eval(g_fault_glue, TRACE_OP_OPEN, msg->connect.ioflag,
+                        matcher_peek_next_session_id(g_matcher), &fdec);
+        if (fdec.triggered && fdec.action == FAULT_ACT_ERRNO) {
+            g_reqs_served++;
+            return _RESMGR_ERRNO(fdec.err_value);
+        }
+    }
+
     matcher_session_t *sess = NULL;
     matcher_decision_t dec;
     int bind_rc = matcher_bind_open(g_matcher, msg->connect.ioflag,
                                     &sess, &dec);
     if (bind_rc != 0) {
         return _RESMGR_ERRNO(dec.err != 0 ? dec.err : ENODEV);
-    }
-
-    if (g_fault_glue != NULL) {
-        fault_decision_t fdec;
-        fault_glue_eval(g_fault_glue, TRACE_OP_OPEN, msg->connect.ioflag,
-                        matcher_session_id(sess), &fdec);
-        if (fdec.triggered && fdec.action == FAULT_ACT_ERRNO) {
-            matcher_session_free(sess);
-            return _RESMGR_ERRNO(fdec.err_value);
-        }
     }
 
     g_pending_session = sess;
@@ -203,6 +222,18 @@ static int replay_io_read(resmgr_context_t *ctp, io_read_t *msg,
     }
 
     ocb->hdr.attr->flags |= IOFUNC_ATTR_ATIME;
+    if (fdec.triggered && fdec.action == FAULT_ACT_DELAY &&
+        g_pending_q != NULL) {
+        int prc = pending_arm_delay_iov(g_pending_q, (int)ctp->rcvid,
+                                        TRACE_OP_READ, (long)give,
+                                        NULL, 0U,
+                                        (give > 0U) ? g_reply_buf : NULL,
+                                        give, ocb, fdec.delay_ms);
+        if (prc == 0) {
+            return _RESMGR_NOREPLY;
+        }
+    }
+
     _IO_SET_READ_NBYTES(ctp, (long)give);
     if (give == 0U) {
         return _RESMGR_NPARTS(0);
@@ -251,8 +282,9 @@ static int replay_io_write(resmgr_context_t *ctp, io_write_t *msg,
     }
 
     g_reqs_served++;
+    fault_decision_t fdec;
+    memset(&fdec, 0, sizeof(fdec));
     if (g_fault_glue != NULL) {
-        fault_decision_t fdec;
         fault_glue_eval(g_fault_glue, TRACE_OP_WRITE, 0U,
                         matcher_session_id(ocb->session), &fdec);
         if (fdec.triggered && fdec.action == FAULT_ACT_ERRNO) {
@@ -267,6 +299,15 @@ static int replay_io_write(resmgr_context_t *ctp, io_write_t *msg,
     }
 
     ocb->hdr.attr->flags |= IOFUNC_ATTR_MTIME | IOFUNC_ATTR_CTIME;
+    if (fdec.triggered && fdec.action == FAULT_ACT_DELAY &&
+        g_pending_q != NULL) {
+        int prc = pending_arm_delay_iov(g_pending_q, (int)ctp->rcvid,
+                                        TRACE_OP_WRITE, (long)dec.ret,
+                                        NULL, 0U, NULL, 0U, ocb, fdec.delay_ms);
+        if (prc == 0) {
+            return _RESMGR_NOREPLY;
+        }
+    }
     if (g_verbose) {
         fprintf(stderr, "standin replay: write len=%zu -> ret=%d\n",
                 nbytes, dec.ret);
@@ -344,6 +385,18 @@ static int replay_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
     }
     rep->nbytes = out_bytes;
 
+    if (fdec.triggered && fdec.action == FAULT_ACT_DELAY &&
+        g_pending_q != NULL) {
+        int prc = pending_arm_delay_iov(
+            g_pending_q, (int)ctp->rcvid, TRACE_OP_DEVCTL, EOK,
+            rep, sizeof(*rep),
+            (out_bytes > 0U) ? (g_reply_buf + sizeof(*rep)) : NULL,
+            out_bytes, ocb, fdec.delay_ms);
+        if (prc == 0) {
+            return _RESMGR_NOREPLY;
+        }
+    }
+
     if (g_verbose) {
         fprintf(stderr,
                 "standin replay: devctl dcmd=0x%08x ret=%d out=%u\n",
@@ -352,6 +405,31 @@ static int replay_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
 
     _RESMGR_STATUS(ctp, EOK);
     return _RESMGR_PTR(ctp, g_reply_buf, sizeof(*rep) + out_bytes);
+}
+
+static int replay_io_unblock(resmgr_context_t *ctp, io_pulse_t *msg,
+                             RESMGR_OCB_T *ocb) {
+    if (g_pending_q != NULL &&
+        pending_handle_unblock(g_pending_q, (int)ctp->rcvid)) {
+        if (g_verbose) {
+            fprintf(stderr, "standin replay: unblocked rcvid=%d\n",
+                    (int)ctp->rcvid);
+        }
+        return _RESMGR_NOREPLY;
+    }
+    return iofunc_unblock_default(ctp, msg, &ocb->hdr);
+}
+
+static int replay_pulse_handler(message_context_t *ctp, int code,
+                                unsigned flags, void *handle) {
+    UNUSED(code);
+    UNUSED(flags);
+    UNUSED(handle);
+    if (g_pending_q != NULL) {
+        uint64_t id = (uint64_t)(uintptr_t)ctp->msg->pulse.value.sival_ptr;
+        (void)pending_handle_pulse(g_pending_q, id);
+    }
+    return 0;
 }
 
 static void print_replay_usage(void) {
@@ -496,7 +574,7 @@ int standin_replay_main(int argc, char **argv) {
             return 1;
         }
         fprintf(stderr,
-                "standin replay: faults loaded (%s, b1: errno+corrupt active)\n",
+                "standin replay: faults loaded (%s, b2: errno+corrupt+delay active)\n",
                 fcfg.scenario);
     }
     if (strcmp(timing_arg, "none") != 0) {
@@ -546,6 +624,37 @@ int standin_replay_main(int argc, char **argv) {
     io_funcs.read = replay_io_read;
     io_funcs.write = replay_io_write;
     io_funcs.devctl = replay_io_devctl;
+    io_funcs.unblock = replay_io_unblock;
+
+    int pulse_code = pulse_attach(dpp, MSG_FLAG_ALLOC_PULSE, 0,
+                                  replay_pulse_handler, NULL);
+    int pulse_coid = -1;
+    if (pulse_code == -1) {
+        perror("standin replay: pulse_attach");
+        dispatch_destroy(dpp);
+        fault_glue_destroy(g_fault_glue);
+        matcher_free(g_matcher);
+        return 1;
+    }
+    pulse_coid = message_connect(dpp, MSG_FLAG_SIDE_CHANNEL);
+    if (pulse_coid == -1) {
+        perror("standin replay: message_connect");
+        pulse_detach(dpp, pulse_code, 0);
+        dispatch_destroy(dpp);
+        fault_glue_destroy(g_fault_glue);
+        matcher_free(g_matcher);
+        return 1;
+    }
+    g_pending_q = pending_queue_create(pulse_coid, pulse_code);
+    if (g_pending_q == NULL) {
+        perror("standin replay: pending_queue_create");
+        ConnectDetach(pulse_coid);
+        pulse_detach(dpp, pulse_code, 0);
+        dispatch_destroy(dpp);
+        fault_glue_destroy(g_fault_glue);
+        matcher_free(g_matcher);
+        return 1;
+    }
 
     static iofunc_funcs_t ocb_funcs = {
         _IOFUNC_NFUNCS,
@@ -604,15 +713,32 @@ int standin_replay_main(int argc, char **argv) {
     }
 
     resmgr_detach(dpp, resmgr_id, _RESMGR_DETACH_ALL | _RESMGR_DETACH_CLOSE);
+    pending_drain_shutdown(g_pending_q);
+    (void)pulse_detach(dpp, pulse_code, 0);
+    (void)ConnectDetach(pulse_coid);
     dispatch_context_free(ctp);
     dispatch_destroy(dpp);
 
+    uint64_t delays_ok = 0ULL;
+    uint64_t unblocks = 0ULL;
+    uint64_t drained = 0ULL;
+    uint64_t stale_pulses = 0ULL;
+    pending_queue_stats(g_pending_q, &delays_ok, &unblocks, &drained,
+                        &stale_pulses);
+
     fprintf(stderr,
-            "standin replay: shutdown requests_served=%llu mismatches=%zu faults=%u\n",
+            "standin replay: shutdown requests_served=%llu mismatches=%zu "
+            "faults=%u delays=%llu unblocks=%llu drained=%llu stale_pulses=%llu\n",
             (unsigned long long)g_reqs_served,
             matcher_total_mismatches(g_matcher),
-            fault_glue_injected_total(g_fault_glue));
+            fault_glue_injected_total(g_fault_glue),
+            (unsigned long long)delays_ok,
+            (unsigned long long)unblocks,
+            (unsigned long long)drained,
+            (unsigned long long)stale_pulses);
 
+    pending_queue_free(g_pending_q);
+    g_pending_q = NULL;
     fault_glue_destroy(g_fault_glue);
     g_fault_glue = NULL;
     matcher_free(g_matcher);

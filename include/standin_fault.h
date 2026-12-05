@@ -46,6 +46,11 @@ typedef struct fault_expect {
     bool                     require_unblock;
 } fault_expect_t;
 
+/*
+ * Selector semantics:
+ *   occurrence/every/from+count count globally across all sessions for rules
+ *   whose op (and optional dcmd) match, or per-OCB when `ocb:` is specified.
+ */
 typedef struct fault_match {
     uint8_t          op;
     bool             has_dcmd;
