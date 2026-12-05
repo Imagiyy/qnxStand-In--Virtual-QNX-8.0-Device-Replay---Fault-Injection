@@ -24,7 +24,7 @@ QNX_USER     ?= root
 QNX_PORT     ?= 22
 QNX_DEST     ?= /tmp/
 
-.PHONY: all host test-host qnx deploy clean
+.PHONY: all host test-host section8-check qnx deploy clean
 
 all: host
 
@@ -44,7 +44,19 @@ host: $(CORE_OBJS) | $(BUILD_HOST)
 		echo "[host] built $(words $(CORE_OBJS)) core object(s)"; \
 	fi
 
-test-host: host $(HOST_BINS)
+section8-check:
+	@if grep -rnEi 'latency|throughput|overhead|benchmark|µs|us/' core/report.c core/report.h tests/data/ qnx/ core/ include/ faults/; then \
+		echo "ERROR: Section 8 forbidden timing/benchmark token found!" >&2; \
+		exit 1; \
+	fi
+	@if grep -rnEi 'timeout|elapsed|duration|wall_|_ns\b|clock|gettime|\bms\b' core/report.c core/report.h tests/data/golden_report.* | \
+	   grep -Ev 'configured_timeout_s|timeout_s|Configured Timeout|watchdog timeout reached|configured (%lu|[0-9]+) ms|Deterministic Stand-In test summary\. Any ms or s|configured rule or watchdog parameters'; then \
+		echo "ERROR: Un-whitelisted timing token in report templates!" >&2; \
+		exit 1; \
+	fi
+	@echo "[section8-check] report templates and sources clean"
+
+test-host: section8-check host $(HOST_BINS)
 	@if [ -z "$(HOST_BINS)" ]; then \
 		echo "[test-host] skeleton ready (no tests/host/*.c tests yet)"; \
 	else \
@@ -55,11 +67,11 @@ test-host: host $(HOST_BINS)
 	fi
 
 $(BUILD_QNX)/standin: qnx/main.c qnx/record.c qnx/replay.c qnx/fault_glue.c qnx/pending.c \
-                     core/trace.c core/matcher.c core/fault_cfg.c core/fault_engine.c \
-                     core/trace.h core/matcher.h core/fault_cfg.h core/fault_engine.h \
+                     core/trace.c core/matcher.c core/fault_cfg.c core/fault_engine.c core/report.c \
+                     core/trace.h core/matcher.h core/fault_cfg.h core/fault_engine.h core/report.h \
                      include/standin_trace.h include/standin_fault.h | $(BUILD_QNX)
 	$(QCC) $(QNX_CFLAGS) qnx/main.c qnx/record.c qnx/replay.c qnx/fault_glue.c qnx/pending.c \
-		core/trace.c core/matcher.c core/fault_cfg.c core/fault_engine.c $(QNX_LDFLAGS) -o $@
+		core/trace.c core/matcher.c core/fault_cfg.c core/fault_engine.c core/report.c $(QNX_LDFLAGS) -o $@
 
 $(BUILD_QNX)/sensor_real: qnx/sensor_real.c include/sensor_proto.h | $(BUILD_QNX)
 	$(QCC) $(QNX_CFLAGS) $< $(QNX_LDFLAGS) -o $@

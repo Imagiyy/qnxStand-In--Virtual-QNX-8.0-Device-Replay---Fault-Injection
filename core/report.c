@@ -1,0 +1,710 @@
+/*
+ * report.c - Deterministic HTML + JSON test report generator.
+ * Portable C11 (zero QNX headers; configured values only, no measured times).
+ */
+#include "report.h"
+
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct strbuf {
+    char  *data;
+    size_t len;
+    size_t cap;
+    bool   failed;
+} strbuf_t;
+
+static void sb_init(strbuf_t *sb) {
+    sb->data = NULL;
+    sb->len = 0U;
+    sb->cap = 0U;
+    sb->failed = false;
+}
+
+static void sb_free(strbuf_t *sb) {
+    free(sb->data);
+    sb->data = NULL;
+    sb->len = 0U;
+    sb->cap = 0U;
+}
+
+static bool sb_reserve(strbuf_t *sb, size_t extra) {
+    if (sb->failed) {
+        return false;
+    }
+    if (extra > SIZE_MAX - sb->len - 1U) {
+        sb->failed = true;
+        return false;
+    }
+    size_t need = sb->len + extra + 1U;
+    if (need <= sb->cap) {
+        return true;
+    }
+    size_t new_cap = (sb->cap == 0U) ? 1024U : sb->cap;
+    while (new_cap < need) {
+        if (new_cap > SIZE_MAX / 2U) {
+            new_cap = need;
+            break;
+        }
+        new_cap *= 2U;
+    }
+    char *p = realloc(sb->data, new_cap);
+    if (p == NULL) {
+        sb->failed = true;
+        return false;
+    }
+    sb->data = p;
+    sb->cap = new_cap;
+    return true;
+}
+
+static void sb_putc(strbuf_t *sb, char c) {
+    if (!sb_reserve(sb, 1U)) {
+        return;
+    }
+    sb->data[sb->len++] = c;
+    sb->data[sb->len] = '\0';
+}
+
+static void sb_puts(strbuf_t *sb, const char *s) {
+    if (s == NULL || sb->failed) {
+        return;
+    }
+    size_t n = strlen(s);
+    if (!sb_reserve(sb, n)) {
+        return;
+    }
+    memcpy(sb->data + sb->len, s, n);
+    sb->len += n;
+    sb->data[sb->len] = '\0';
+}
+
+static void sb_printf(strbuf_t *sb, const char *fmt, ...) {
+    if (sb->failed || fmt == NULL) {
+        return;
+    }
+    va_list ap1;
+    va_start(ap1, fmt);
+    va_list ap2;
+    va_copy(ap2, ap1);
+
+    int need = vsnprintf(NULL, 0U, fmt, ap1);
+    va_end(ap1);
+    if (need < 0) {
+        va_end(ap2);
+        sb->failed = true;
+        return;
+    }
+    if (!sb_reserve(sb, (size_t)need)) {
+        va_end(ap2);
+        return;
+    }
+    int wrote = vsnprintf(sb->data + sb->len, (size_t)need + 1U, fmt, ap2);
+    va_end(ap2);
+    if (wrote < 0) {
+        sb->failed = true;
+        return;
+    }
+    sb->len += (size_t)need;
+}
+
+static void sb_json_str(strbuf_t *sb, const char *s) {
+    sb_putc(sb, '"');
+    if (s != NULL) {
+        for (const unsigned char *p = (const unsigned char *)s; *p != '\0'; p++) {
+            unsigned char c = *p;
+            switch (c) {
+            case '"':
+                sb_puts(sb, "\\\"");
+                break;
+            case '\\':
+                sb_puts(sb, "\\\\");
+                break;
+            case '\b':
+                sb_puts(sb, "\\b");
+                break;
+            case '\f':
+                sb_puts(sb, "\\f");
+                break;
+            case '\n':
+                sb_puts(sb, "\\n");
+                break;
+            case '\r':
+                sb_puts(sb, "\\r");
+                break;
+            case '\t':
+                sb_puts(sb, "\\t");
+                break;
+            default:
+                if (c < 0x20U) {
+                    sb_printf(sb, "\\u%04x", (unsigned)c);
+                } else {
+                    sb_putc(sb, (char)c);
+                }
+                break;
+            }
+        }
+    }
+    sb_putc(sb, '"');
+}
+
+static void sb_html_str(strbuf_t *sb, const char *s) {
+    if (s == NULL) {
+        return;
+    }
+    for (const unsigned char *p = (const unsigned char *)s; *p != '\0'; p++) {
+        unsigned char c = *p;
+        switch (c) {
+        case '&':
+            sb_puts(sb, "&amp;");
+            break;
+        case '<':
+            sb_puts(sb, "&lt;");
+            break;
+        case '>':
+            sb_puts(sb, "&gt;");
+            break;
+        case '"':
+            sb_puts(sb, "&quot;");
+            break;
+        case '\'':
+            sb_puts(sb, "&#39;");
+            break;
+        default:
+            sb_putc(sb, (char)c);
+            break;
+        }
+    }
+}
+
+static const char *safe_str(const char *s) {
+    return (s != NULL) ? s : "";
+}
+
+static const char *safe_detail(const char detail[64]) {
+    /* Ensure bounded NUL read even if caller omitted trailing NUL. */
+    for (size_t i = 0U; i < 64U; i++) {
+        if (detail[i] == '\0') {
+            return detail;
+        }
+    }
+    return "";
+}
+
+const char *report_op_name(uint8_t op) {
+    switch (op) {
+    case TRACE_OP_OPEN:
+        return "OPEN";
+    case TRACE_OP_CLOSE:
+        return "CLOSE";
+    case TRACE_OP_READ:
+        return "READ";
+    case TRACE_OP_WRITE:
+        return "WRITE";
+    case TRACE_OP_DEVCTL:
+        return "DEVCTL";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+const char *report_fault_action_name(fault_action_t action) {
+    switch (action) {
+    case FAULT_ACT_NONE:
+        return "none";
+    case FAULT_ACT_HANG:
+        return "hang";
+    case FAULT_ACT_ERRNO:
+        return "errno";
+    case FAULT_ACT_DELAY:
+        return "delay";
+    case FAULT_ACT_CORRUPT:
+        return "corrupt";
+    case FAULT_ACT_VANISH:
+        return "vanish";
+    default:
+        return "unknown";
+    }
+}
+
+static const char *fault_badge_class(fault_action_t action) {
+    switch (action) {
+    case FAULT_ACT_HANG:
+        return "badge badge-hang";
+    case FAULT_ACT_ERRNO:
+        return "badge badge-errno";
+    case FAULT_ACT_DELAY:
+        return "badge badge-delay";
+    case FAULT_ACT_CORRUPT:
+        return "badge badge-corrupt";
+    case FAULT_ACT_VANISH:
+        return "badge badge-vanish";
+    default:
+        return "badge badge-none";
+    }
+}
+
+char *report_render_json(const report_data_t *data, size_t *out_len) {
+    if (data == NULL) {
+        return NULL;
+    }
+
+    strbuf_t sb;
+    sb_init(&sb);
+
+    const char *verdict = data->passed ? "PASS" : "FAIL";
+    const char *exit_mode =
+        (data->expect.exit_mode == FAULT_EXIT_NONZERO) ? "nonzero" : "exact";
+
+    sb_puts(&sb, "{\n");
+    sb_puts(&sb, "  \"schema\": \"standin.report.v1\",\n");
+    sb_printf(&sb, "  \"verdict\": \"%s\",\n", verdict);
+    sb_printf(&sb, "  \"passed\": %s,\n", data->passed ? "true" : "false");
+
+    sb_puts(&sb, "  \"scenario\": ");
+    sb_json_str(&sb, safe_str(data->scenario));
+    sb_puts(&sb, ",\n  \"trace\": ");
+    sb_json_str(&sb, safe_str(data->trace_path));
+    sb_puts(&sb, ",\n  \"faults\": ");
+    sb_json_str(&sb, safe_str(data->faults_path));
+    sb_puts(&sb, ",\n  \"mount\": ");
+    sb_json_str(&sb, safe_str(data->mount_path));
+    sb_puts(&sb, ",\n  \"command\": ");
+    sb_json_str(&sb, safe_str(data->command));
+    sb_puts(&sb, ",\n  \"fail_reason\": ");
+    sb_json_str(&sb, safe_str(data->fail_reason));
+    sb_puts(&sb, ",\n");
+
+    sb_puts(&sb, "  \"configured\": {\n");
+    sb_printf(&sb, "    \"timeout_s\": %lu\n",
+              (unsigned long)data->configured_timeout_s);
+    sb_puts(&sb, "  },\n");
+
+    sb_puts(&sb, "  \"expect\": {\n");
+    sb_printf(&sb, "    \"present\": %s,\n", data->has_expect ? "true" : "false");
+    sb_printf(&sb, "    \"client_exit\": \"%s\",\n", exit_mode);
+    sb_printf(&sb, "    \"client_exit_code\": %d,\n", data->expect.exit_code);
+    sb_printf(&sb, "    \"max_mismatches\": %lu,\n",
+              (unsigned long)data->expect.max_mismatches);
+    sb_printf(&sb, "    \"require_unblock\": %s\n",
+              data->expect.require_unblock ? "true" : "false");
+    sb_puts(&sb, "  },\n");
+
+    sb_puts(&sb, "  \"client\": {\n");
+    sb_printf(&sb, "    \"exit_code\": %d,\n", data->client_exit_code);
+    sb_printf(&sb, "    \"timed_out\": %s\n",
+              data->client_timed_out ? "true" : "false");
+    sb_puts(&sb, "  },\n");
+
+    const report_counters_t *c = &data->counters;
+    sb_puts(&sb, "  \"summary\": {\n");
+    sb_printf(&sb, "    \"requests_served\": %llu,\n",
+              (unsigned long long)c->requests_served);
+    sb_printf(&sb, "    \"open_ops\": %llu,\n",
+              (unsigned long long)c->open_ops);
+    sb_printf(&sb, "    \"close_ops\": %llu,\n",
+              (unsigned long long)c->close_ops);
+    sb_printf(&sb, "    \"read_ops\": %llu,\n",
+              (unsigned long long)c->read_ops);
+    sb_printf(&sb, "    \"write_ops\": %llu,\n",
+              (unsigned long long)c->write_ops);
+    sb_printf(&sb, "    \"devctl_ops\": %llu,\n",
+              (unsigned long long)c->devctl_ops);
+    sb_printf(&sb, "    \"mismatches\": %llu,\n",
+              (unsigned long long)c->mismatches);
+    sb_printf(&sb, "    \"faults_injected\": %llu,\n",
+              (unsigned long long)c->faults_injected);
+    sb_puts(&sb, "    \"faults_by_action\": {\n");
+    sb_printf(&sb, "      \"hang\": %llu,\n",
+              (unsigned long long)c->faults_hang);
+    sb_printf(&sb, "      \"errno\": %llu,\n",
+              (unsigned long long)c->faults_errno);
+    sb_printf(&sb, "      \"delay\": %llu,\n",
+              (unsigned long long)c->faults_delay);
+    sb_printf(&sb, "      \"corrupt\": %llu,\n",
+              (unsigned long long)c->faults_corrupt);
+    sb_printf(&sb, "      \"vanish\": %llu\n",
+              (unsigned long long)c->faults_vanish);
+    sb_puts(&sb, "    },\n");
+    sb_printf(&sb, "    \"delays_armed\": %llu,\n",
+              (unsigned long long)c->delays_armed);
+    sb_printf(&sb, "    \"unblocks\": %llu,\n",
+              (unsigned long long)c->unblocks);
+    sb_printf(&sb, "    \"drained\": %llu,\n",
+              (unsigned long long)c->drained);
+    sb_printf(&sb, "    \"stale_pulses\": %llu,\n",
+              (unsigned long long)c->stale_pulses);
+    sb_printf(&sb, "    \"vanishes\": %llu,\n",
+              (unsigned long long)c->vanishes);
+    sb_printf(&sb, "    \"recoveries\": %llu\n",
+              (unsigned long long)c->recoveries);
+    sb_puts(&sb, "  },\n");
+
+    const report_qnx_api_counts_t *q = &data->qnx_api;
+    sb_puts(&sb, "  \"qnx_api_counts\": {\n");
+    sb_printf(&sb, "    \"io_open\": %llu,\n",
+              (unsigned long long)q->io_open);
+    sb_printf(&sb, "    \"io_close_ocb\": %llu,\n",
+              (unsigned long long)q->io_close_ocb);
+    sb_printf(&sb, "    \"io_read\": %llu,\n",
+              (unsigned long long)q->io_read);
+    sb_printf(&sb, "    \"io_write\": %llu,\n",
+              (unsigned long long)q->io_write);
+    sb_printf(&sb, "    \"io_devctl\": %llu,\n",
+              (unsigned long long)q->io_devctl);
+    sb_printf(&sb, "    \"io_unblock\": %llu,\n",
+              (unsigned long long)q->io_unblock);
+    sb_printf(&sb, "    \"msg_reply\": %llu,\n",
+              (unsigned long long)q->msg_reply);
+    sb_printf(&sb, "    \"msg_error\": %llu,\n",
+              (unsigned long long)q->msg_error);
+    sb_printf(&sb, "    \"sigev_pulse\": %llu,\n",
+              (unsigned long long)q->sigev_pulse);
+    sb_printf(&sb, "    \"resmgr_attach\": %llu,\n",
+              (unsigned long long)q->resmgr_attach);
+    sb_printf(&sb, "    \"resmgr_detach\": %llu\n",
+              (unsigned long long)q->resmgr_detach);
+    sb_puts(&sb, "  },\n");
+
+    sb_puts(&sb, "  \"timeline\": [");
+    if (data->events != NULL && data->nevents > 0U) {
+        sb_putc(&sb, '\n');
+        for (size_t i = 0U; i < data->nevents; i++) {
+            const report_event_t *ev = &data->events[i];
+            sb_puts(&sb, "    {\n");
+            sb_printf(&sb, "      \"seq\": %lu,\n", (unsigned long)ev->seq);
+            sb_printf(&sb, "      \"ocb\": %lu,\n", (unsigned long)ev->ocb_id);
+            sb_puts(&sb, "      \"op\": ");
+            sb_json_str(&sb, report_op_name(ev->op));
+            sb_printf(&sb, ",\n      \"dcmd\": \"0x%08x\",\n",
+                      (unsigned)ev->dcmd);
+            sb_printf(&sb, "      \"ret\": %ld,\n", (long)ev->ret);
+            sb_printf(&sb, "      \"err\": %ld,\n", (long)ev->err);
+            sb_printf(&sb, "      \"matched\": %s,\n",
+                      ev->matched ? "true" : "false");
+            sb_puts(&sb, "      \"fault\": ");
+            sb_json_str(&sb, report_fault_action_name(ev->fault_action));
+            sb_printf(&sb, ",\n      \"rule_line\": %lu,\n",
+                      (unsigned long)ev->rule_line);
+            sb_printf(&sb, "      \"configured_ms\": %lu,\n",
+                      (unsigned long)ev->configured_ms);
+            sb_puts(&sb, "      \"detail\": ");
+            sb_json_str(&sb, safe_detail(ev->detail));
+            sb_puts(&sb, "\n    }");
+            sb_puts(&sb, (i + 1U < data->nevents) ? ",\n" : "\n");
+        }
+        sb_puts(&sb, "  ");
+    }
+    sb_puts(&sb, "]\n}\n");
+
+    if (sb.failed) {
+        sb_free(&sb);
+        return NULL;
+    }
+    if (out_len != NULL) {
+        *out_len = sb.len;
+    }
+    return sb.data;
+}
+
+static void html_kv_row(strbuf_t *sb, const char *label, const char *val) {
+    sb_puts(sb, "<tr><th>");
+    sb_html_str(sb, label);
+    sb_puts(sb, "</th><td><code>");
+    sb_html_str(sb, val);
+    sb_puts(sb, "</code></td></tr>\n");
+}
+
+static void html_stat_card(strbuf_t *sb, const char *label, uint64_t value) {
+    sb_puts(sb, "<div class=\"card\"><div class=\"card-label\">");
+    sb_html_str(sb, label);
+    sb_printf(sb, "</div><div class=\"card-val\">%llu</div></div>\n",
+              (unsigned long long)value);
+}
+
+static void html_api_row(strbuf_t *sb, const char *api_name, uint64_t count) {
+    sb_puts(sb, "<tr><td><code>");
+    sb_html_str(sb, api_name);
+    sb_printf(sb, "</code></td><td class=\"num\">%llu</td></tr>\n",
+              (unsigned long long)count);
+}
+
+static void html_write_fault_cell(strbuf_t *sb, const report_event_t *ev) {
+    if (!ev->matched) {
+        sb_puts(sb, "<span class=\"badge badge-mismatch\">MISMATCH</span> ");
+    }
+    if (ev->fault_action == FAULT_ACT_NONE) {
+        if (ev->matched) {
+            sb_puts(sb, "<span class=\"badge badge-none\">OK</span>");
+        }
+        return;
+    }
+    sb_printf(sb, "<span class=\"%s\">FAULT: %s",
+              fault_badge_class(ev->fault_action),
+              report_fault_action_name(ev->fault_action));
+    if (ev->configured_ms > 0U) {
+        sb_printf(sb, " (configured %lu ms)", (unsigned long)ev->configured_ms);
+    }
+    sb_puts(sb, "</span>");
+}
+
+char *report_render_html(const report_data_t *data, size_t *out_len) {
+    if (data == NULL) {
+        return NULL;
+    }
+
+    strbuf_t sb;
+    sb_init(&sb);
+
+    const char *verdict = data->passed ? "PASS" : "FAIL";
+    const char *banner_cls = data->passed ? "banner pass" : "banner fail";
+    const char *scenario = safe_str(data->scenario);
+    const char *scen_display = (scenario[0] != '\0') ? scenario : "(unnamed)";
+
+    sb_puts(&sb,
+            "<!DOCTYPE html>\n"
+            "<html lang=\"en\">\n"
+            "<head>\n"
+            "<meta charset=\"utf-8\">\n"
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+            "<title>Stand-In Report - ");
+    sb_html_str(&sb, verdict);
+    sb_puts(&sb, " - ");
+    sb_html_str(&sb, scen_display);
+    sb_puts(&sb,
+            "</title>\n"
+            "<style>\n"
+            "body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:24px;"
+            "background:#0f172a;color:#e2e8f0;line-height:1.45;}\n"
+            ".wrap{max-width:1120px;margin:0 auto;}\n"
+            ".banner{border-radius:10px;padding:18px 22px;margin-bottom:20px;color:#fff;}\n"
+            ".banner.pass{background:#166534;border:1px solid #22c55e;}\n"
+            ".banner.fail{background:#991b1b;border:1px solid #ef4444;}\n"
+            ".verdict{display:inline-block;font-weight:700;font-size:14px;padding:3px 10px;"
+            "border-radius:999px;background:rgba(0,0,0,0.28);letter-spacing:0.06em;}\n"
+            "h1{margin:8px 0 4px;font-size:22px;}\n"
+            "h2{font-size:16px;margin:22px 0 10px;color:#93c5fd;border-bottom:1px solid #334155;"
+            "padding-bottom:6px;}\n"
+            ".sub{margin:4px 0 0;opacity:0.92;font-size:14px;}\n"
+            ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));"
+            "gap:10px;margin-bottom:16px;}\n"
+            ".card{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:10px 12px;}\n"
+            ".card-label{font-size:12px;color:#94a3b8;text-transform:uppercase;}\n"
+            ".card-val{font-size:20px;font-weight:700;color:#f8fafc;margin-top:2px;}\n"
+            "table{width:100%;border-collapse:collapse;background:#1e293b;border-radius:8px;"
+            "overflow:hidden;border:1px solid #334155;font-size:13px;}\n"
+            "th,td{padding:8px 10px;border-bottom:1px solid #334155;text-align:left;vertical-align:top;}\n"
+            "th{background:#0f172a;color:#cbd5e1;font-weight:600;}\n"
+            "td.num{text-align:right;font-variant-numeric:tabular-nums;}\n"
+            "code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;"
+            "color:#e2e8f0;word-break:break-word;}\n"
+            ".badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;"
+            "font-weight:600;text-transform:uppercase;}\n"
+            ".badge-none{background:#334155;color:#cbd5e1;}\n"
+            ".badge-hang{background:#7f1d1d;color:#fecaca;border:1px solid #ef4444;}\n"
+            ".badge-errno{background:#7c2d12;color:#fed7aa;border:1px solid #f97316;}\n"
+            ".badge-delay{background:#713f12;color:#fef08a;border:1px solid #eab308;}\n"
+            ".badge-corrupt{background:#581c87;color:#e9d5ff;border:1px solid #a855f7;}\n"
+            ".badge-vanish{background:#831843;color:#fbcfe8;border:1px solid #ec4899;}\n"
+            ".badge-mismatch{background:#991b1b;color:#fee2e2;border:1px solid #f87171;}\n"
+            ".note{margin-top:18px;font-size:12px;color:#94a3b8;}\n"
+            "</style>\n"
+            "</head>\n"
+            "<body>\n"
+            "<div class=\"wrap\">\n");
+
+    sb_printf(&sb, "<div class=\"%s\">\n", banner_cls);
+    sb_puts(&sb, "<span class=\"verdict\">");
+    sb_html_str(&sb, verdict);
+    sb_puts(&sb, "</span>\n<h1>");
+    sb_html_str(&sb, scen_display);
+    sb_puts(&sb, "</h1>\n");
+    if (data->fail_reason != NULL && data->fail_reason[0] != '\0') {
+        sb_puts(&sb, "<p class=\"sub\">Reason: ");
+        sb_html_str(&sb, data->fail_reason);
+        sb_puts(&sb, "</p>\n");
+    }
+    sb_puts(&sb, "</div>\n");
+
+    sb_puts(&sb, "<h2>Scenario Configuration</h2>\n<table>\n");
+    html_kv_row(&sb, "Scenario", scen_display);
+    html_kv_row(&sb, "Trace File", safe_str(data->trace_path));
+    html_kv_row(&sb, "Fault Spec", safe_str(data->faults_path));
+    html_kv_row(&sb, "Mount Path", safe_str(data->mount_path));
+    html_kv_row(&sb, "Command", safe_str(data->command));
+    sb_printf(&sb,
+              "<tr><th>Configured Timeout</th><td><code>%lu s</code></td></tr>\n",
+              (unsigned long)data->configured_timeout_s);
+    sb_printf(&sb,
+              "<tr><th>Client Exit</th><td><code>%d%s</code></td></tr>\n",
+              data->client_exit_code,
+              data->client_timed_out ? " (watchdog timeout reached)" : "");
+    if (data->has_expect) {
+        const char *exp_exit =
+            (data->expect.exit_mode == FAULT_EXIT_NONZERO) ? "nonzero" : "exact";
+        sb_printf(&sb,
+                  "<tr><th>Expect Rule</th><td><code>exit=%s (%d), "
+                  "max_mismatches=%lu, require_unblock=%s</code></td></tr>\n",
+                  exp_exit, data->expect.exit_code,
+                  (unsigned long)data->expect.max_mismatches,
+                  data->expect.require_unblock ? "true" : "false");
+    }
+    sb_puts(&sb, "</table>\n");
+
+    const report_counters_t *c = &data->counters;
+    sb_puts(&sb, "<h2>Summary Counters</h2>\n<div class=\"grid\">\n");
+    html_stat_card(&sb, "Requests Served", c->requests_served);
+    html_stat_card(&sb, "Mismatches", c->mismatches);
+    html_stat_card(&sb, "Faults Injected", c->faults_injected);
+    html_stat_card(&sb, "Delays Armed", c->delays_armed);
+    html_stat_card(&sb, "Unblocks", c->unblocks);
+    html_stat_card(&sb, "Drained", c->drained);
+    html_stat_card(&sb, "Stale Pulses", c->stale_pulses);
+    html_stat_card(&sb, "Vanishes", c->vanishes);
+    html_stat_card(&sb, "Recoveries", c->recoveries);
+    sb_puts(&sb, "</div>\n");
+
+    sb_puts(&sb,
+            "<table>\n"
+            "<tr><th>Fault Action</th><th class=\"num\">Count</th>"
+            "<th>Operation</th><th class=\"num\">Count</th></tr>\n");
+    sb_printf(&sb,
+              "<tr><td><span class=\"badge badge-hang\">hang</span></td>"
+              "<td class=\"num\">%llu</td><td>OPEN</td><td class=\"num\">%llu</td></tr>\n",
+              (unsigned long long)c->faults_hang,
+              (unsigned long long)c->open_ops);
+    sb_printf(&sb,
+              "<tr><td><span class=\"badge badge-errno\">errno</span></td>"
+              "<td class=\"num\">%llu</td><td>CLOSE</td><td class=\"num\">%llu</td></tr>\n",
+              (unsigned long long)c->faults_errno,
+              (unsigned long long)c->close_ops);
+    sb_printf(&sb,
+              "<tr><td><span class=\"badge badge-delay\">delay</span></td>"
+              "<td class=\"num\">%llu</td><td>READ</td><td class=\"num\">%llu</td></tr>\n",
+              (unsigned long long)c->faults_delay,
+              (unsigned long long)c->read_ops);
+    sb_printf(&sb,
+              "<tr><td><span class=\"badge badge-corrupt\">corrupt</span></td>"
+              "<td class=\"num\">%llu</td><td>WRITE</td><td class=\"num\">%llu</td></tr>\n",
+              (unsigned long long)c->faults_corrupt,
+              (unsigned long long)c->write_ops);
+    sb_printf(&sb,
+              "<tr><td><span class=\"badge badge-vanish\">vanish</span></td>"
+              "<td class=\"num\">%llu</td><td>DEVCTL</td><td class=\"num\">%llu</td></tr>\n",
+              (unsigned long long)c->faults_vanish,
+              (unsigned long long)c->devctl_ops);
+    sb_puts(&sb, "</table>\n");
+
+    const report_qnx_api_counts_t *q = &data->qnx_api;
+    sb_puts(&sb,
+            "<h2>QNX API Usage Counts</h2>\n<table>\n"
+            "<tr><th>QNX Handler / Call</th><th class=\"num\">Count</th></tr>\n");
+    html_api_row(&sb, "io_open", q->io_open);
+    html_api_row(&sb, "io_close_ocb", q->io_close_ocb);
+    html_api_row(&sb, "io_read", q->io_read);
+    html_api_row(&sb, "io_write", q->io_write);
+    html_api_row(&sb, "io_devctl", q->io_devctl);
+    html_api_row(&sb, "io_unblock", q->io_unblock);
+    html_api_row(&sb, "MsgReply", q->msg_reply);
+    html_api_row(&sb, "MsgError", q->msg_error);
+    html_api_row(&sb, "SIGEV_PULSE", q->sigev_pulse);
+    html_api_row(&sb, "resmgr_attach", q->resmgr_attach);
+    html_api_row(&sb, "resmgr_detach", q->resmgr_detach);
+    sb_puts(&sb, "</table>\n");
+
+    sb_puts(&sb,
+            "<h2>Request Timeline</h2>\n<table>\n"
+            "<tr><th>Seq</th><th>OCB</th><th>Op</th><th>DCMD / Arg</th>"
+            "<th class=\"num\">Ret</th><th class=\"num\">Err</th>"
+            "<th>Badge</th><th class=\"num\">Rule Line</th><th>Detail</th></tr>\n");
+    if (data->events == NULL || data->nevents == 0U) {
+        sb_puts(&sb, "<tr><td colspan=\"9\">No request events recorded.</td></tr>\n");
+    } else {
+        for (size_t i = 0U; i < data->nevents; i++) {
+            const report_event_t *ev = &data->events[i];
+            sb_printf(&sb,
+                      "<tr><td class=\"num\">%lu</td><td class=\"num\">%lu</td>"
+                      "<td><code>",
+                      (unsigned long)ev->seq, (unsigned long)ev->ocb_id);
+            sb_html_str(&sb, report_op_name(ev->op));
+            sb_printf(&sb,
+                      "</code></td><td><code>0x%08x</code></td>"
+                      "<td class=\"num\">%ld</td><td class=\"num\">%ld</td><td>",
+                      (unsigned)ev->dcmd, (long)ev->ret, (long)ev->err);
+            html_write_fault_cell(&sb, ev);
+            sb_printf(&sb, "</td><td class=\"num\">%lu</td><td><code>",
+                      (unsigned long)ev->rule_line);
+            sb_html_str(&sb, safe_detail(ev->detail));
+            sb_puts(&sb, "</code></td></tr>\n");
+        }
+    }
+    sb_puts(&sb, "</table>\n");
+
+    sb_puts(&sb,
+            "<p class=\"note\">Deterministic Stand-In test summary. Any ms or s "
+            "numbers shown represent configured rule or watchdog parameters only.</p>\n"
+            "</div>\n</body>\n</html>\n");
+
+    if (sb.failed) {
+        sb_free(&sb);
+        return NULL;
+    }
+    if (out_len != NULL) {
+        *out_len = sb.len;
+    }
+    return sb.data;
+}
+
+static int write_rendered(FILE *fp, char *buf, size_t len) {
+    if (fp == NULL || buf == NULL) {
+        free(buf);
+        return -1;
+    }
+    size_t wrote = fwrite(buf, 1U, len, fp);
+    int ferr = ferror(fp);
+    free(buf);
+    return (wrote == len && ferr == 0) ? 0 : -1;
+}
+
+static int write_rendered_file(const char *path, char *buf, size_t len) {
+    if (path == NULL || buf == NULL) {
+        free(buf);
+        return -1;
+    }
+    FILE *fp = fopen(path, "wb");
+    if (fp == NULL) {
+        free(buf);
+        return -1;
+    }
+    int rc = write_rendered(fp, buf, len);
+    if (fclose(fp) != 0) {
+        rc = -1;
+    }
+    return rc;
+}
+
+int report_write_json(FILE *fp, const report_data_t *data) {
+    size_t len = 0U;
+    char *buf = report_render_json(data, &len);
+    return write_rendered(fp, buf, len);
+}
+
+int report_write_html(FILE *fp, const report_data_t *data) {
+    size_t len = 0U;
+    char *buf = report_render_html(data, &len);
+    return write_rendered(fp, buf, len);
+}
+
+int report_write_json_file(const char *path, const report_data_t *data) {
+    size_t len = 0U;
+    char *buf = report_render_json(data, &len);
+    return write_rendered_file(path, buf, len);
+}
+
+int report_write_html_file(const char *path, const report_data_t *data) {
+    size_t len = 0U;
+    char *buf = report_render_html(data, &len);
+    return write_rendered_file(path, buf, len);
+}
+

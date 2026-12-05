@@ -1,0 +1,259 @@
+/*
+ * test_report.c - Host unit + golden-file + XSS/escaping + Section-8 tests
+ * for core/report.c (ASan + UBSan).
+ */
+#include <assert.h>
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "report.h"
+
+static char *read_entire_file(const char *path, size_t *out_len) {
+    FILE *fp = fopen(path, "rb");
+    assert(fp != NULL);
+    assert(fseek(fp, 0L, SEEK_END) == 0);
+    long sz = ftell(fp);
+    assert(sz >= 0L);
+    assert(fseek(fp, 0L, SEEK_SET) == 0);
+    char *buf = malloc((size_t)sz + 1U);
+    assert(buf != NULL);
+    if (sz > 0L) {
+        size_t nr = fread(buf, 1U, (size_t)sz, fp);
+        assert(nr == (size_t)sz);
+    }
+    buf[sz] = '\0';
+    fclose(fp);
+    if (out_len != NULL) {
+        *out_len = (size_t)sz;
+    }
+    return buf;
+}
+
+static bool contains_ci(const char *haystack, const char *needle) {
+    size_t nlen = strlen(needle);
+    if (nlen == 0U) {
+        return true;
+    }
+    for (size_t i = 0U; haystack[i] != '\0'; i++) {
+        size_t j = 0U;
+        while (j < nlen && haystack[i + j] != '\0' &&
+               tolower((unsigned char)haystack[i + j]) ==
+                   tolower((unsigned char)needle[j])) {
+            j++;
+        }
+        if (j == nlen) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void assert_section8_clean(const char *buf) {
+    static const char *const k_forbidden[] = {
+        "latency", "throughput", "overhead", "benchmark",
+        "us/", "elapsed", "duration", "wall_start"
+    };
+    for (size_t i = 0U; i < sizeof(k_forbidden) / sizeof(k_forbidden[0]); i++) {
+        assert(!contains_ci(buf, k_forbidden[i]));
+    }
+    assert(strstr(buf, "\xc2\xb5s") == NULL); /* UTF-8 U+00B5 micro-s */
+}
+
+static report_data_t make_golden_fixture(const report_event_t *events,
+                                         size_t nevents) {
+    report_data_t d;
+    memset(&d, 0, sizeof(d));
+    d.passed = true;
+    d.scenario = "sensor_golden_matrix";
+    d.trace_path = "tests/data/sensor_session.bin";
+    d.faults_path = "faults/delay.yaml";
+    d.mount_path = "/dev/sensor0";
+    d.command = "/tmp/demo_client --robust /dev/sensor0";
+    d.fail_reason = "";
+    d.configured_timeout_s = 10U;
+    d.client_exit_code = 0;
+    d.client_timed_out = false;
+    d.has_expect = true;
+    d.expect.exit_mode = FAULT_EXIT_EXACT;
+    d.expect.exit_code = 0;
+    d.expect.max_mismatches = 0U;
+    d.expect.require_unblock = true;
+
+    d.counters.requests_served = 9ULL;
+    d.counters.open_ops = 1ULL;
+    d.counters.close_ops = 1ULL;
+    d.counters.read_ops = 4ULL;
+    d.counters.write_ops = 1ULL;
+    d.counters.devctl_ops = 2ULL;
+    d.counters.mismatches = 0ULL;
+    d.counters.faults_injected = 5ULL;
+    d.counters.faults_hang = 1ULL;
+    d.counters.faults_errno = 1ULL;
+    d.counters.faults_delay = 1ULL;
+    d.counters.faults_corrupt = 1ULL;
+    d.counters.faults_vanish = 1ULL;
+    d.counters.delays_armed = 1ULL;
+    d.counters.unblocks = 1ULL;
+    d.counters.drained = 0ULL;
+    d.counters.stale_pulses = 0ULL;
+    d.counters.vanishes = 1ULL;
+    d.counters.recoveries = 1ULL;
+
+    d.qnx_api.io_open = 1ULL;
+    d.qnx_api.io_close_ocb = 1ULL;
+    d.qnx_api.io_read = 4ULL;
+    d.qnx_api.io_write = 1ULL;
+    d.qnx_api.io_devctl = 2ULL;
+    d.qnx_api.io_unblock = 1ULL;
+    d.qnx_api.msg_reply = 1ULL;
+    d.qnx_api.msg_error = 2ULL;
+    d.qnx_api.sigev_pulse = 2ULL;
+    d.qnx_api.resmgr_attach = 2ULL;
+    d.qnx_api.resmgr_detach = 1ULL;
+
+    d.events = events;
+    d.nevents = nevents;
+    return d;
+}
+
+static void test_golden_files(void) {
+    static const report_event_t events[] = {
+        {.seq = 0U, .ocb_id = 2U, .op = TRACE_OP_DEVCTL, .dcmd = 0x80140502U,
+         .ret = 0, .err = 0, .matched = true, .fault_action = FAULT_ACT_NONE,
+         .rule_line = 0U, .configured_ms = 0U, .detail = "set_cfg"},
+        {.seq = 1U, .ocb_id = 2U, .op = TRACE_OP_WRITE, .dcmd = 8U,
+         .ret = 8, .err = 0, .matched = true, .fault_action = FAULT_ACT_DELAY,
+         .rule_line = 8U, .configured_ms = 150U, .detail = "cal_write"},
+        {.seq = 2U, .ocb_id = 2U, .op = TRACE_OP_READ, .dcmd = 64U,
+         .ret = 64, .err = 0, .matched = true, .fault_action = FAULT_ACT_CORRUPT,
+         .rule_line = 11U, .configured_ms = 0U, .detail = "flip off=4 mask=0xff"},
+        {.seq = 3U, .ocb_id = 2U, .op = TRACE_OP_READ, .dcmd = 32U,
+         .ret = -1, .err = 4, .matched = true, .fault_action = FAULT_ACT_HANG,
+         .rule_line = 14U, .configured_ms = 0U, .detail = "unblocked EINTR"},
+        {.seq = 4U, .ocb_id = 2U, .op = TRACE_OP_DEVCTL, .dcmd = 0x40140501U,
+         .ret = -1, .err = 5, .matched = true, .fault_action = FAULT_ACT_ERRNO,
+         .rule_line = 17U, .configured_ms = 0U, .detail = "EIO"},
+        {.seq = 5U, .ocb_id = 2U, .op = TRACE_OP_READ, .dcmd = 32U,
+         .ret = -1, .err = 19, .matched = true, .fault_action = FAULT_ACT_VANISH,
+         .rule_line = 20U, .configured_ms = 500U, .detail = "recover_after_ms=500"}
+    };
+    report_data_t d = make_golden_fixture(events, sizeof(events) / sizeof(events[0]));
+
+    size_t jlen = 0U, glen = 0U;
+    char *json = report_render_json(&d, &jlen);
+    assert(json != NULL);
+    assert_section8_clean(json);
+    char *golden_json = read_entire_file("tests/data/golden_report.json", &glen);
+    if (jlen != glen || strcmp(json, golden_json) != 0) {
+        fprintf(stderr, "JSON golden mismatch (got %zu vs expected %zu)\n", jlen, glen);
+        assert(0);
+    }
+    free(json);
+    free(golden_json);
+
+    size_t hlen = 0U, ghlen = 0U;
+    char *html = report_render_html(&d, &hlen);
+    assert(html != NULL);
+    assert_section8_clean(html);
+    char *golden_html = read_entire_file("tests/data/golden_report.html", &ghlen);
+    if (hlen != ghlen || strcmp(html, golden_html) != 0) {
+        fprintf(stderr, "HTML golden mismatch (got %zu vs expected %zu)\n", hlen, ghlen);
+        assert(0);
+    }
+    free(html);
+    free(golden_html);
+}
+
+static void test_fail_banner_and_escaping(void) {
+    report_event_t ev = {
+        .seq = 99U, .ocb_id = 7U, .op = TRACE_OP_DEVCTL, .dcmd = 0xdeadbeefU,
+        .ret = -1, .err = 89, .matched = false, .fault_action = FAULT_ACT_NONE,
+        .rule_line = 0U, .configured_ms = 0U
+    };
+    snprintf(ev.detail, sizeof(ev.detail),
+             "<img src=x onerror=\"alert('xss')\">\n\t\\&");
+
+    report_data_t d;
+    memset(&d, 0, sizeof(d));
+    d.passed = false;
+    d.scenario = "bad<script>\"'&</script>\t\n\x07";
+    d.trace_path = "/tmp/tr\"ace\\&.bin";
+    d.faults_path = "/tmp/f<1>.yaml";
+    d.mount_path = "/dev/\"s&0\"";
+    d.command = "demo --cmd \"a&b<c>\"";
+    d.fail_reason = "watchdog timed out & mismatch > 0";
+    d.configured_timeout_s = 5U;
+    d.client_exit_code = 142;
+    d.client_timed_out = true;
+    d.counters.mismatches = 1ULL;
+    d.events = &ev;
+    d.nevents = 1U;
+
+    char *html = report_render_html(&d, NULL);
+    assert(html != NULL);
+    assert_section8_clean(html);
+    assert(strstr(html, "<div class=\"banner fail\">") != NULL);
+    assert(strstr(html, "<span class=\"verdict\">FAIL</span>") != NULL);
+    assert(strstr(html, "<span class=\"badge badge-mismatch\">MISMATCH</span>") != NULL);
+    assert(strstr(html, "watchdog timeout reached") != NULL);
+    /* Zero raw unescaped tags/quotes from attacker strings: */
+    assert(strstr(html, "<script>") == NULL);
+    assert(strstr(html, "</script>") == NULL);
+    assert(strstr(html, "<img ") == NULL);
+    assert(strstr(html, "&lt;script&gt;&quot;&#39;&amp;&lt;/script&gt;") != NULL);
+    assert(strstr(html, "&lt;img src=x onerror=&quot;alert(&#39;xss&#39;)&quot;&gt;") != NULL);
+    free(html);
+
+    char *json = report_render_json(&d, NULL);
+    assert(json != NULL);
+    assert_section8_clean(json);
+    assert(strstr(json, "\"verdict\": \"FAIL\"") != NULL);
+    assert(strstr(json, "\"passed\": false") != NULL);
+    assert(strstr(json, "\"timed_out\": true") != NULL);
+    assert(strstr(json, "bad<script>\\\"'&</script>\\t\\n\\u0007") != NULL);
+    assert(strstr(json, "/tmp/tr\\\"ace\\\\&.bin") != NULL);
+    assert(strstr(json, "<img src=x onerror=\\\"alert('xss')\\\">\\n\\t\\\\&") != NULL);
+    free(json);
+}
+
+static void test_empty_null_and_file_roundtrip(void) {
+    assert(report_render_json(NULL, NULL) == NULL);
+    assert(report_render_html(NULL, NULL) == NULL);
+    assert(report_write_json(NULL, NULL) == -1);
+    assert(report_write_html(NULL, NULL) == -1);
+    assert(report_write_json_file(NULL, NULL) == -1);
+    assert(report_write_html_file(NULL, NULL) == -1);
+
+    report_data_t empty;
+    memset(&empty, 0, sizeof(empty));
+    empty.passed = false;
+
+    assert(report_write_json_file("build/host/tmp_empty_report.json", &empty) == 0);
+    assert(report_write_html_file("build/host/tmp_empty_report.html", &empty) == 0);
+
+    size_t jlen = 0U, hlen = 0U;
+    char *jfile = read_entire_file("build/host/tmp_empty_report.json", &jlen);
+    char *hfile = read_entire_file("build/host/tmp_empty_report.html", &hlen);
+    assert_section8_clean(jfile);
+    assert_section8_clean(hfile);
+    assert(strstr(jfile, "\"timeline\": []") != NULL);
+    assert(strstr(hfile, "No request events recorded.") != NULL);
+    free(jfile);
+    free(hfile);
+
+    assert(strcmp(report_op_name(TRACE_OP_OPEN), "OPEN") == 0);
+    assert(strcmp(report_op_name(99U), "UNKNOWN") == 0);
+    assert(strcmp(report_fault_action_name(FAULT_ACT_NONE), "none") == 0);
+    assert(strcmp(report_fault_action_name((fault_action_t)99), "unknown") == 0);
+}
+
+int main(void) {
+    test_golden_files();
+    test_fail_banner_and_escaping();
+    test_empty_null_and_file_roundtrip();
+    printf("test_report: all tests passed\n");
+    return 0;
+}
+

@@ -1,0 +1,141 @@
+{
+  "schema": "standin.report.v1",
+  "verdict": "PASS",
+  "passed": true,
+  "scenario": "sensor_golden_matrix",
+  "trace": "tests/data/sensor_session.bin",
+  "faults": "faults/delay.yaml",
+  "mount": "/dev/sensor0",
+  "command": "/tmp/demo_client --robust /dev/sensor0",
+  "fail_reason": "",
+  "configured": {
+    "timeout_s": 10
+  },
+  "expect": {
+    "present": true,
+    "client_exit": "exact",
+    "client_exit_code": 0,
+    "max_mismatches": 0,
+    "require_unblock": true
+  },
+  "client": {
+    "exit_code": 0,
+    "timed_out": false
+  },
+  "summary": {
+    "requests_served": 9,
+    "open_ops": 1,
+    "close_ops": 1,
+    "read_ops": 4,
+    "write_ops": 1,
+    "devctl_ops": 2,
+    "mismatches": 0,
+    "faults_injected": 5,
+    "faults_by_action": {
+      "hang": 1,
+      "errno": 1,
+      "delay": 1,
+      "corrupt": 1,
+      "vanish": 1
+    },
+    "delays_armed": 1,
+    "unblocks": 1,
+    "drained": 0,
+    "stale_pulses": 0,
+    "vanishes": 1,
+    "recoveries": 1
+  },
+  "qnx_api_counts": {
+    "io_open": 1,
+    "io_close_ocb": 1,
+    "io_read": 4,
+    "io_write": 1,
+    "io_devctl": 2,
+    "io_unblock": 1,
+    "msg_reply": 1,
+    "msg_error": 2,
+    "sigev_pulse": 2,
+    "resmgr_attach": 2,
+    "resmgr_detach": 1
+  },
+  "timeline": [
+    {
+      "seq": 0,
+      "ocb": 2,
+      "op": "DEVCTL",
+      "dcmd": "0x80140502",
+      "ret": 0,
+      "err": 0,
+      "matched": true,
+      "fault": "none",
+      "rule_line": 0,
+      "configured_ms": 0,
+      "detail": "set_cfg"
+    },
+    {
+      "seq": 1,
+      "ocb": 2,
+      "op": "WRITE",
+      "dcmd": "0x00000008",
+      "ret": 8,
+      "err": 0,
+      "matched": true,
+      "fault": "delay",
+      "rule_line": 8,
+      "configured_ms": 150,
+      "detail": "cal_write"
+    },
+    {
+      "seq": 2,
+      "ocb": 2,
+      "op": "READ",
+      "dcmd": "0x00000040",
+      "ret": 64,
+      "err": 0,
+      "matched": true,
+      "fault": "corrupt",
+      "rule_line": 11,
+      "configured_ms": 0,
+      "detail": "flip off=4 mask=0xff"
+    },
+    {
+      "seq": 3,
+      "ocb": 2,
+      "op": "READ",
+      "dcmd": "0x00000020",
+      "ret": -1,
+      "err": 4,
+      "matched": true,
+      "fault": "hang",
+      "rule_line": 14,
+      "configured_ms": 0,
+      "detail": "unblocked EINTR"
+    },
+    {
+      "seq": 4,
+      "ocb": 2,
+      "op": "DEVCTL",
+      "dcmd": "0x40140501",
+      "ret": -1,
+      "err": 5,
+      "matched": true,
+      "fault": "errno",
+      "rule_line": 17,
+      "configured_ms": 0,
+      "detail": "EIO"
+    },
+    {
+      "seq": 5,
+      "ocb": 2,
+      "op": "READ",
+      "dcmd": "0x00000020",
+      "ret": -1,
+      "err": 19,
+      "matched": true,
+      "fault": "vanish",
+      "rule_line": 20,
+      "configured_ms": 500,
+      "detail": "recover_after_ms=500"
+    }
+  ]
+}

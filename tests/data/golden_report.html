@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stand-In Report - PASS - sensor_golden_matrix</title>
+<style>
+body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:24px;background:#0f172a;color:#e2e8f0;line-height:1.45;}
+.wrap{max-width:1120px;margin:0 auto;}
+.banner{border-radius:10px;padding:18px 22px;margin-bottom:20px;color:#fff;}
+.banner.pass{background:#166534;border:1px solid #22c55e;}
+.banner.fail{background:#991b1b;border:1px solid #ef4444;}
+.verdict{display:inline-block;font-weight:700;font-size:14px;padding:3px 10px;border-radius:999px;background:rgba(0,0,0,0.28);letter-spacing:0.06em;}
+h1{margin:8px 0 4px;font-size:22px;}
+h2{font-size:16px;margin:22px 0 10px;color:#93c5fd;border-bottom:1px solid #334155;padding-bottom:6px;}
+.sub{margin:4px 0 0;opacity:0.92;font-size:14px;}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin-bottom:16px;}
+.card{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:10px 12px;}
+.card-label{font-size:12px;color:#94a3b8;text-transform:uppercase;}
+.card-val{font-size:20px;font-weight:700;color:#f8fafc;margin-top:2px;}
+table{width:100%;border-collapse:collapse;background:#1e293b;border-radius:8px;overflow:hidden;border:1px solid #334155;font-size:13px;}
+th,td{padding:8px 10px;border-bottom:1px solid #334155;text-align:left;vertical-align:top;}
+th{background:#0f172a;color:#cbd5e1;font-weight:600;}
+td.num{text-align:right;font-variant-numeric:tabular-nums;}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:#e2e8f0;word-break:break-word;}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;text-transform:uppercase;}
+.badge-none{background:#334155;color:#cbd5e1;}
+.badge-hang{background:#7f1d1d;color:#fecaca;border:1px solid #ef4444;}
+.badge-errno{background:#7c2d12;color:#fed7aa;border:1px solid #f97316;}
+.badge-delay{background:#713f12;color:#fef08a;border:1px solid #eab308;}
+.badge-corrupt{background:#581c87;color:#e9d5ff;border:1px solid #a855f7;}
+.badge-vanish{background:#831843;color:#fbcfe8;border:1px solid #ec4899;}
+.badge-mismatch{background:#991b1b;color:#fee2e2;border:1px solid #f87171;}
+.note{margin-top:18px;font-size:12px;color:#94a3b8;}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="banner pass">
+<span class="verdict">PASS</span>
+<h1>sensor_golden_matrix</h1>
+</div>
+<h2>Scenario Configuration</h2>
+<table>
+<tr><th>Scenario</th><td><code>sensor_golden_matrix</code></td></tr>
+<tr><th>Trace File</th><td><code>tests/data/sensor_session.bin</code></td></tr>
+<tr><th>Fault Spec</th><td><code>faults/delay.yaml</code></td></tr>
+<tr><th>Mount Path</th><td><code>/dev/sensor0</code></td></tr>
+<tr><th>Command</th><td><code>/tmp/demo_client --robust /dev/sensor0</code></td></tr>
+<tr><th>Configured Timeout</th><td><code>10 s</code></td></tr>
+<tr><th>Client Exit</th><td><code>0</code></td></tr>
+<tr><th>Expect Rule</th><td><code>exit=exact (0), max_mismatches=0, require_unblock=true</code></td></tr>
+</table>
+<h2>Summary Counters</h2>
+<div class="grid">
+<div class="card"><div class="card-label">Requests Served</div><div class="card-val">9</div></div>
+<div class="card"><div class="card-label">Mismatches</div><div class="card-val">0</div></div>
+<div class="card"><div class="card-label">Faults Injected</div><div class="card-val">5</div></div>
+<div class="card"><div class="card-label">Delays Armed</div><div class="card-val">1</div></div>
+<div class="card"><div class="card-label">Unblocks</div><div class="card-val">1</div></div>
+<div class="card"><div class="card-label">Drained</div><div class="card-val">0</div></div>
+<div class="card"><div class="card-label">Stale Pulses</div><div class="card-val">0</div></div>
+<div class="card"><div class="card-label">Vanishes</div><div class="card-val">1</div></div>
+<div class="card"><div class="card-label">Recoveries</div><div class="card-val">1</div></div>
+</div>
+<table>
+<tr><th>Fault Action</th><th class="num">Count</th><th>Operation</th><th class="num">Count</th></tr>
+<tr><td><span class="badge badge-hang">hang</span></td><td class="num">1</td><td>OPEN</td><td class="num">1</td></tr>
+<tr><td><span class="badge badge-errno">errno</span></td><td class="num">1</td><td>CLOSE</td><td class="num">1</td></tr>
+<tr><td><span class="badge badge-delay">delay</span></td><td class="num">1</td><td>READ</td><td class="num">4</td></tr>
+<tr><td><span class="badge badge-corrupt">corrupt</span></td><td class="num">1</td><td>WRITE</td><td class="num">1</td></tr>
+<tr><td><span class="badge badge-vanish">vanish</span></td><td class="num">1</td><td>DEVCTL</td><td class="num">2</td></tr>
+</table>
+<h2>QNX API Usage Counts</h2>
+<table>
+<tr><th>QNX Handler / Call</th><th class="num">Count</th></tr>
+<tr><td><code>io_open</code></td><td class="num">1</td></tr>
+<tr><td><code>io_close_ocb</code></td><td class="num">1</td></tr>
+<tr><td><code>io_read</code></td><td class="num">4</td></tr>
+<tr><td><code>io_write</code></td><td class="num">1</td></tr>
+<tr><td><code>io_devctl</code></td><td class="num">2</td></tr>
+<tr><td><code>io_unblock</code></td><td class="num">1</td></tr>
+<tr><td><code>MsgReply</code></td><td class="num">1</td></tr>
+<tr><td><code>MsgError</code></td><td class="num">2</td></tr>
+<tr><td><code>SIGEV_PULSE</code></td><td class="num">2</td></tr>
+<tr><td><code>resmgr_attach</code></td><td class="num">2</td></tr>
+<tr><td><code>resmgr_detach</code></td><td class="num">1</td></tr>
+</table>
+<h2>Request Timeline</h2>
+<table>
+<tr><th>Seq</th><th>OCB</th><th>Op</th><th>DCMD / Arg</th><th class="num">Ret</th><th class="num">Err</th><th>Badge</th><th class="num">Rule Line</th><th>Detail</th></tr>
+<tr><td class="num">0</td><td class="num">2</td><td><code>DEVCTL</code></td><td><code>0x80140502</code></td><td class="num">0</td><td class="num">0</td><td><span class="badge badge-none">OK</span></td><td class="num">0</td><td><code>set_cfg</code></td></tr>
+<tr><td class="num">1</td><td class="num">2</td><td><code>WRITE</code></td><td><code>0x00000008</code></td><td class="num">8</td><td class="num">0</td><td><span class="badge badge-delay">FAULT: delay (configured 150 ms)</span></td><td class="num">8</td><td><code>cal_write</code></td></tr>
+<tr><td class="num">2</td><td class="num">2</td><td><code>READ</code></td><td><code>0x00000040</code></td><td class="num">64</td><td class="num">0</td><td><span class="badge badge-corrupt">FAULT: corrupt</span></td><td class="num">11</td><td><code>flip off=4 mask=0xff</code></td></tr>
+<tr><td class="num">3</td><td class="num">2</td><td><code>READ</code></td><td><code>0x00000020</code></td><td class="num">-1</td><td class="num">4</td><td><span class="badge badge-hang">FAULT: hang</span></td><td class="num">14</td><td><code>unblocked EINTR</code></td></tr>
+<tr><td class="num">4</td><td class="num">2</td><td><code>DEVCTL</code></td><td><code>0x40140501</code></td><td class="num">-1</td><td class="num">5</td><td><span class="badge badge-errno">FAULT: errno</span></td><td class="num">17</td><td><code>EIO</code></td></tr>
+<tr><td class="num">5</td><td class="num">2</td><td><code>READ</code></td><td><code>0x00000020</code></td><td class="num">-1</td><td class="num">19</td><td><span class="badge badge-vanish">FAULT: vanish (configured 500 ms)</span></td><td class="num">20</td><td><code>recover_after_ms=500</code></td></tr>
+</table>
+<p class="note">Deterministic Stand-In test summary. Any ms or s numbers shown represent configured rule or watchdog parameters only.</p>
+</div>
+</body>
+</html>
