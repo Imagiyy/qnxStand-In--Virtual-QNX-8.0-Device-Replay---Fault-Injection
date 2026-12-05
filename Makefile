@@ -17,7 +17,7 @@ CORE_OBJS    := $(patsubst core/%.c,$(BUILD_HOST)/%.o,$(CORE_SRCS))
 HOST_TESTS   := $(wildcard tests/host/*.c)
 HOST_BINS    := $(patsubst tests/host/%.c,$(BUILD_HOST)/%,$(HOST_TESTS))
 
-QNX_BINS     := $(BUILD_QNX)/standin $(BUILD_QNX)/sensor_real $(BUILD_QNX)/standin_proxy $(BUILD_QNX)/test_client
+QNX_BINS     := $(BUILD_QNX)/standin $(BUILD_QNX)/sensor_real $(BUILD_QNX)/standin_proxy $(BUILD_QNX)/test_client $(BUILD_QNX)/demo_client
 
 QNX_IP       ?=
 QNX_USER     ?= root
@@ -80,6 +80,9 @@ $(BUILD_QNX)/standin_proxy: qnx/standin_proxy.c | $(BUILD_QNX)
 	$(QCC) $(QNX_CFLAGS) $< $(QNX_LDFLAGS) -o $@
 
 $(BUILD_QNX)/test_client: qnx/test_client.c include/sensor_proto.h | $(BUILD_QNX)
+	$(QCC) $(QNX_CFLAGS) $< $(QNX_LDFLAGS) -o $@
+
+$(BUILD_QNX)/demo_client: qnx/demo_client.c include/sensor_proto.h | $(BUILD_QNX)
 	$(QCC) $(QNX_CFLAGS) $< $(QNX_LDFLAGS) -o $@
 
 qnx: $(QNX_BINS)

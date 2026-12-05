@@ -39,6 +39,32 @@ After deploying to `/tmp/` on the QNX 8.0 target:
 diff /tmp/direct.out /tmp/proxy.out
 ```
 
+## Single-Session Demo Trace & `demo_client` (M6b)
+
+Record a single-session trace (`demo_client --naive` against `sensor_real` through `standin record`) so replay has `0` mismatches under normal, hang (`faults/hang_read3.yaml`), and vanish-recovery runs:
+
+```sh
+slay -f standin; slay -f sensor_real; slay -f demo_client
+/tmp/sensor_real &
+sleep 1
+/tmp/standin record --target /dev/sensor_real --mount /dev/sensor_rec --out /tmp/demo_trace.bin -v > /tmp/demo_rec.log 2>&1 &
+sleep 1
+/tmp/demo_client --naive /dev/sensor_rec > /tmp/demo_rec_client.out
+slay standin; sleep 1; slay -f standin
+slay -f sensor_real
+/tmp/standin dump --trace /tmp/demo_trace.bin
+```
+
+Validate `hang_read3.yaml` and run `--robust` under hang injection:
+
+```sh
+/tmp/standin replay --trace /tmp/demo_trace.bin --faults /tmp/hang_read3.yaml --check-faults
+/tmp/standin replay --trace /tmp/demo_trace.bin --mount /dev/sensor0 --faults /tmp/hang_read3.yaml --eof=error -v > /tmp/demo_hang_robust.log 2>&1 &
+sleep 1
+/tmp/demo_client --robust /dev/sensor0
+slay standin; sleep 1; slay -f standin
+```
+
 ## Prior Art
 
 - Linux `umockdev` (`LD_PRELOAD`-based, Linux-only).

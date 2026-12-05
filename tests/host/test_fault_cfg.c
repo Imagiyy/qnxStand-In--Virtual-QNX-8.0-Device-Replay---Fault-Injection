@@ -146,6 +146,7 @@ static void test_fault_suite_files(void) {
     static const char *const files[] = {
         "faults/delay.yaml",
         "faults/hang.yaml",
+        "faults/hang_read3.yaml",
         "faults/errno_eio.yaml",
         "faults/corrupt_vanish.yaml"
     };
