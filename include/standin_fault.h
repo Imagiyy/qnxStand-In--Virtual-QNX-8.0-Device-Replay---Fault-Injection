@@ -50,6 +50,8 @@ typedef struct fault_expect {
  * Selector semantics:
  *   occurrence/every/from+count count globally across all sessions for rules
  *   whose op (and optional dcmd) match, or per-OCB when `ocb:` is specified.
+ *   After a HANG (or ERRNO) fault, the matcher session cursor does NOT advance,
+ *   and a client retry counts as a new request toward occurrence/every selectors.
  */
 typedef struct fault_match {
     uint8_t          op;

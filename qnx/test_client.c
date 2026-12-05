@@ -41,27 +41,44 @@ static void print_samples(const char *tag, const sensor_sample_t *samples,
 }
 
 static ssize_t timed_read(int fd, void *buf, size_t nbytes,
-                          uint64_t timeout_ns, int *out_err) {
-    if (timeout_ns > 0ULL) {
-        struct sigevent ev;
-        SIGEV_UNBLOCK_INIT(&ev);
-        (void)TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_REPLY,
-                           &ev, &timeout_ns, NULL);
-    }
-    ssize_t nr = read(fd, buf, nbytes);
-    int rd_err = errno;
-    if (timeout_ns > 0ULL) {
-        (void)TimerTimeout(CLOCK_MONOTONIC, 0U, NULL, NULL, NULL);
+                          uint64_t timeout_ns, int max_retries,
+                          int *out_err) {
+    int rd_err = 0;
+    for (int attempt = 0; attempt <= max_retries; attempt++) {
+        if (timeout_ns > 0ULL) {
+            struct sigevent ev;
+            SIGEV_UNBLOCK_INIT(&ev);
+            (void)TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_REPLY,
+                               &ev, &timeout_ns, NULL);
+        }
+        ssize_t nr = read(fd, buf, nbytes);
+        rd_err = errno;
+        if (timeout_ns > 0ULL) {
+            (void)TimerTimeout(CLOCK_MONOTONIC, 0U, NULL, NULL, NULL);
+        }
+        if (nr >= 0) {
+            if (out_err != NULL) {
+                *out_err = 0;
+            }
+            return nr;
+        }
+        if ((rd_err == EINTR || rd_err == ETIMEDOUT) && attempt < max_retries) {
+            fprintf(stderr, "test_client: read retry %d/%d errno=%d (%s)\n",
+                    attempt + 1, max_retries, rd_err, strerror(rd_err));
+            continue;
+        }
+        break;
     }
     if (out_err != NULL) {
         *out_err = rd_err;
     }
-    return nr;
+    return -1;
 }
 
 int main(int argc, char **argv) {
     const char *dev_path = SENSOR_PROXY_PATH;
     uint64_t timeout_ns = 0ULL;
+    int max_retries = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--timeout-ms") == 0 && i + 1 < argc) {
@@ -70,10 +87,16 @@ int main(int argc, char **argv) {
         } else if (strncmp(argv[i], "--timeout-ms=", 13U) == 0) {
             unsigned long ms = strtoul(argv[i] + 13U, NULL, 10);
             timeout_ns = (uint64_t)ms * 1000000ULL;
+        } else if (strcmp(argv[i], "--retry") == 0 && i + 1 < argc) {
+            max_retries = (int)strtol(argv[++i], NULL, 10);
+        } else if (strncmp(argv[i], "--retry=", 8U) == 0) {
+            max_retries = (int)strtol(argv[i] + 8U, NULL, 10);
         } else if (argv[i][0] != '-') {
             dev_path = argv[i];
         } else {
-            fprintf(stderr, "Usage: %s [dev_path] [--timeout-ms N]\n", argv[0]);
+            fprintf(stderr,
+                    "Usage: %s [dev_path] [--timeout-ms N] [--retry N]\n",
+                    argv[0]);
             return 2;
         }
     }
@@ -150,7 +173,8 @@ int main(int argc, char **argv) {
 
     int rd_err = 0;
     sensor_sample_t s1[4];
-    ssize_t nr = timed_read(fd1, s1, sizeof(s1), timeout_ns, &rd_err);
+    ssize_t nr = timed_read(fd1, s1, sizeof(s1), timeout_ns, max_retries,
+                            &rd_err);
     if (nr != (ssize_t)sizeof(s1)) {
         fprintf(stderr, "test_client: read(fd1, 4) failed: nr=%zd errno=%d (%s)\n",
                 nr, rd_err, strerror(rd_err));
@@ -168,7 +192,7 @@ int main(int argc, char **argv) {
     }
 
     sensor_sample_t s2[2];
-    nr = timed_read(fd2, s2, sizeof(s2), timeout_ns, &rd_err);
+    nr = timed_read(fd2, s2, sizeof(s2), timeout_ns, max_retries, &rd_err);
     if (nr != (ssize_t)sizeof(s2)) {
         fprintf(stderr, "test_client: read(fd2, 2) failed: nr=%zd errno=%d (%s)\n",
                 nr, rd_err, strerror(rd_err));
@@ -179,7 +203,7 @@ int main(int argc, char **argv) {
     print_samples("fd2_batch1", s2, 2U);
 
     sensor_sample_t s1b[2];
-    nr = timed_read(fd1, s1b, sizeof(s1b), timeout_ns, &rd_err);
+    nr = timed_read(fd1, s1b, sizeof(s1b), timeout_ns, max_retries, &rd_err);
     if (nr != (ssize_t)sizeof(s1b)) {
         fprintf(stderr, "test_client: read(fd1, 2) failed: nr=%zd errno=%d (%s)\n",
                 nr, rd_err, strerror(rd_err));
@@ -200,7 +224,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     sensor_sample_t s3[1];
-    nr = timed_read(fd3, s3, sizeof(s3), timeout_ns, &rd_err);
+    nr = timed_read(fd3, s3, sizeof(s3), timeout_ns, max_retries, &rd_err);
     if (nr != (ssize_t)sizeof(s3)) {
         fprintf(stderr, "test_client: read(fd3, 1) failed: nr=%zd errno=%d (%s)\n",
                 nr, rd_err, strerror(rd_err));

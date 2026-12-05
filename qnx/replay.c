@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/dcmd_all.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef struct replay_ocb replay_ocb_t;
@@ -71,10 +72,64 @@ static matcher_session_t *g_pending_session = NULL;
 static bool g_pending_has_session = false;
 static bool g_verbose = false;
 static uint64_t g_reqs_served = 0ULL;
+static uint64_t g_vanishes = 0ULL;
+static uint64_t g_recoveries = 0ULL;
 static volatile sig_atomic_t g_stop = 0;
+
+static dispatch_t *g_dpp = NULL;
+static int g_resmgr_id = -1;
+static const char *g_mount_path = NULL;
+static resmgr_attr_t g_resmgr_attr;
+static resmgr_connect_funcs_t g_connect_funcs;
+static resmgr_io_funcs_t g_io_funcs;
+static iofunc_mount_t g_mount;
+static iofunc_attr_t g_attr;
+static int g_pulse_coid = -1;
+static int g_vanish_pulse_code = -1;
+static timer_t g_vanish_timer;
+static bool g_vanish_timer_armed = false;
 
 static uint8_t g_reply_buf[sizeof(struct _io_devctl_reply) + REPLAY_MAX_IO];
 static uint8_t g_in_buf[REPLAY_MAX_IO];
+
+static void replay_trigger_vanish(uint32_t recover_after_ms) {
+    if (g_pending_q != NULL) {
+        pending_drain_shutdown(g_pending_q);
+    }
+    if (g_resmgr_id != -1 && g_dpp != NULL) {
+        (void)resmgr_detach(g_dpp, g_resmgr_id,
+                            _RESMGR_DETACH_ALL | _RESMGR_DETACH_CLOSE);
+        g_resmgr_id = -1;
+        g_vanishes++;
+        if (g_verbose) {
+            fprintf(stderr, "standin replay: vanished %s (recover_ms=%u)\n",
+                    g_mount_path != NULL ? g_mount_path : "",
+                    recover_after_ms);
+        }
+    }
+    if (recover_after_ms > 0U && g_pulse_coid != -1 &&
+        g_vanish_pulse_code != -1) {
+        if (g_vanish_timer_armed) {
+            (void)timer_delete(g_vanish_timer);
+            g_vanish_timer_armed = false;
+        }
+        struct sigevent ev;
+        SIGEV_PULSE_PTR_INIT(&ev, g_pulse_coid, SIGEV_PULSE_PRIO_INHERIT,
+                             g_vanish_pulse_code, NULL);
+        if (timer_create(CLOCK_MONOTONIC, &ev, &g_vanish_timer) == 0) {
+            struct itimerspec its;
+            memset(&its, 0, sizeof(its));
+            its.it_value.tv_sec = (time_t)(recover_after_ms / 1000U);
+            its.it_value.tv_nsec =
+                (long)((recover_after_ms % 1000U) * 1000000UL);
+            if (timer_settime(g_vanish_timer, 0, &its, NULL) == 0) {
+                g_vanish_timer_armed = true;
+            } else {
+                (void)timer_delete(g_vanish_timer);
+            }
+        }
+    }
+}
 
 static void on_signal(int sig) {
     UNUSED(sig);
@@ -211,6 +266,10 @@ static int replay_io_read(resmgr_context_t *ctp, io_read_t *msg,
             }
             return _RESMGR_ERRNO(ENOMEM);
         }
+        if (fdec.triggered && fdec.action == FAULT_ACT_VANISH) {
+            replay_trigger_vanish(fdec.recover_after_ms);
+            return _RESMGR_ERRNO(ENODEV);
+        }
     }
 
     matcher_decision_t dec;
@@ -308,6 +367,10 @@ static int replay_io_write(resmgr_context_t *ctp, io_write_t *msg,
             }
             return _RESMGR_ERRNO(ENOMEM);
         }
+        if (fdec.triggered && fdec.action == FAULT_ACT_VANISH) {
+            replay_trigger_vanish(fdec.recover_after_ms);
+            return _RESMGR_ERRNO(ENODEV);
+        }
     }
 
     matcher_decision_t dec;
@@ -384,6 +447,10 @@ static int replay_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
             }
             return _RESMGR_ERRNO(ENOMEM);
         }
+        if (fdec.triggered && fdec.action == FAULT_ACT_VANISH) {
+            replay_trigger_vanish(fdec.recover_after_ms);
+            return _RESMGR_ERRNO(ENODEV);
+        }
     }
 
     matcher_decision_t dec;
@@ -454,6 +521,32 @@ static int replay_pulse_handler(message_context_t *ctp, int code,
     if (g_pending_q != NULL) {
         uint64_t id = (uint64_t)(uintptr_t)ctp->msg->pulse.value.sival_ptr;
         (void)pending_handle_pulse(g_pending_q, id);
+    }
+    return 0;
+}
+
+static int replay_vanish_recover_pulse(message_context_t *ctp, int code,
+                                         unsigned flags, void *handle) {
+    UNUSED(ctp);
+    UNUSED(code);
+    UNUSED(flags);
+    UNUSED(handle);
+    if (g_vanish_timer_armed) {
+        (void)timer_delete(g_vanish_timer);
+        g_vanish_timer_armed = false;
+    }
+    if (!g_stop && g_resmgr_id == -1 && g_dpp != NULL && g_mount_path != NULL) {
+        g_resmgr_id = resmgr_attach(g_dpp, &g_resmgr_attr, g_mount_path,
+                                    _FTYPE_ANY, 0U,
+                                    &g_connect_funcs, &g_io_funcs, &g_attr);
+        if (g_resmgr_id != -1) {
+            g_recoveries++;
+            if (g_verbose) {
+                fprintf(stderr, "standin replay: recovered %s\n", g_mount_path);
+            }
+        } else {
+            perror("standin replay: recover resmgr_attach");
+        }
     }
     return 0;
 }
@@ -600,7 +693,7 @@ int standin_replay_main(int argc, char **argv) {
             return 1;
         }
         fprintf(stderr,
-                "standin replay: faults loaded (%s, b3: errno+corrupt+delay+hang active)\n",
+                "standin replay: faults loaded (%s, b4: all 5 fault classes active)\n",
                 fcfg.scenario);
     }
     if (strcmp(timing_arg, "none") != 0) {
@@ -628,55 +721,65 @@ int standin_replay_main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    dispatch_t *dpp = dispatch_create();
-    if (dpp == NULL) {
+    g_dpp = dispatch_create();
+    if (g_dpp == NULL) {
         perror("standin replay: dispatch_create");
+        fault_glue_destroy(g_fault_glue);
         matcher_free(g_matcher);
         g_matcher = NULL;
         return 1;
     }
 
-    resmgr_attr_t resmgr_attr;
-    memset(&resmgr_attr, 0, sizeof(resmgr_attr));
-    resmgr_attr.nparts_max = 4U;
-    resmgr_attr.msg_max_size = 2048U;
+    g_mount_path = mount_path;
+    memset(&g_resmgr_attr, 0, sizeof(g_resmgr_attr));
+    g_resmgr_attr.nparts_max = 4U;
+    g_resmgr_attr.msg_max_size = 2048U;
 
-    resmgr_connect_funcs_t connect_funcs;
-    resmgr_io_funcs_t io_funcs;
-    iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &connect_funcs,
-                     _RESMGR_IO_NFUNCS, &io_funcs);
-    connect_funcs.open = replay_io_open;
-    io_funcs.close_ocb = replay_io_close_ocb;
-    io_funcs.read = replay_io_read;
-    io_funcs.write = replay_io_write;
-    io_funcs.devctl = replay_io_devctl;
-    io_funcs.unblock = replay_io_unblock;
+    iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &g_connect_funcs,
+                     _RESMGR_IO_NFUNCS, &g_io_funcs);
+    g_connect_funcs.open = replay_io_open;
+    g_io_funcs.close_ocb = replay_io_close_ocb;
+    g_io_funcs.read = replay_io_read;
+    g_io_funcs.write = replay_io_write;
+    g_io_funcs.devctl = replay_io_devctl;
+    g_io_funcs.unblock = replay_io_unblock;
 
-    int pulse_code = pulse_attach(dpp, MSG_FLAG_ALLOC_PULSE, 0,
+    int pulse_code = pulse_attach(g_dpp, MSG_FLAG_ALLOC_PULSE, 0,
                                   replay_pulse_handler, NULL);
-    int pulse_coid = -1;
     if (pulse_code == -1) {
         perror("standin replay: pulse_attach");
-        dispatch_destroy(dpp);
+        dispatch_destroy(g_dpp);
         fault_glue_destroy(g_fault_glue);
         matcher_free(g_matcher);
         return 1;
     }
-    pulse_coid = message_connect(dpp, MSG_FLAG_SIDE_CHANNEL);
-    if (pulse_coid == -1) {
+    g_vanish_pulse_code = pulse_attach(g_dpp, MSG_FLAG_ALLOC_PULSE, 0,
+                                       replay_vanish_recover_pulse, NULL);
+    if (g_vanish_pulse_code == -1) {
+        perror("standin replay: pulse_attach(vanish)");
+        (void)pulse_detach(g_dpp, pulse_code, 0);
+        dispatch_destroy(g_dpp);
+        fault_glue_destroy(g_fault_glue);
+        matcher_free(g_matcher);
+        return 1;
+    }
+    g_pulse_coid = message_connect(g_dpp, MSG_FLAG_SIDE_CHANNEL);
+    if (g_pulse_coid == -1) {
         perror("standin replay: message_connect");
-        pulse_detach(dpp, pulse_code, 0);
-        dispatch_destroy(dpp);
+        (void)pulse_detach(g_dpp, g_vanish_pulse_code, 0);
+        (void)pulse_detach(g_dpp, pulse_code, 0);
+        dispatch_destroy(g_dpp);
         fault_glue_destroy(g_fault_glue);
         matcher_free(g_matcher);
         return 1;
     }
-    g_pending_q = pending_queue_create(pulse_coid, pulse_code);
+    g_pending_q = pending_queue_create(g_pulse_coid, pulse_code);
     if (g_pending_q == NULL) {
         perror("standin replay: pending_queue_create");
-        ConnectDetach(pulse_coid);
-        pulse_detach(dpp, pulse_code, 0);
-        dispatch_destroy(dpp);
+        (void)ConnectDetach(g_pulse_coid);
+        (void)pulse_detach(g_dpp, g_vanish_pulse_code, 0);
+        (void)pulse_detach(g_dpp, pulse_code, 0);
+        dispatch_destroy(g_dpp);
         fault_glue_destroy(g_fault_glue);
         matcher_free(g_matcher);
         return 1;
@@ -691,32 +794,41 @@ int standin_replay_main(int argc, char **argv) {
         NULL
     };
 
-    iofunc_mount_t mount;
-    iofunc_mount_init(&mount, sizeof(mount));
-    mount.funcs = &ocb_funcs;
+    iofunc_mount_init(&g_mount, sizeof(g_mount));
+    g_mount.funcs = &ocb_funcs;
 
-    iofunc_attr_t attr;
-    iofunc_attr_init(&attr, S_IFCHR | 0666, NULL, NULL);
-    attr.mount = &mount;
+    iofunc_attr_init(&g_attr, S_IFCHR | 0666, NULL, NULL);
+    g_attr.mount = &g_mount;
 
-    int resmgr_id = resmgr_attach(dpp, &resmgr_attr, mount_path,
-                                  _FTYPE_ANY, 0U,
-                                  &connect_funcs, &io_funcs, &attr);
-    if (resmgr_id == -1) {
+    g_resmgr_id = resmgr_attach(g_dpp, &g_resmgr_attr, mount_path,
+                                _FTYPE_ANY, 0U,
+                                &g_connect_funcs, &g_io_funcs, &g_attr);
+    if (g_resmgr_id == -1) {
         perror("standin replay: resmgr_attach");
-        dispatch_destroy(dpp);
+        pending_queue_free(g_pending_q);
+        g_pending_q = NULL;
+        (void)ConnectDetach(g_pulse_coid);
+        (void)pulse_detach(g_dpp, g_vanish_pulse_code, 0);
+        (void)pulse_detach(g_dpp, pulse_code, 0);
+        dispatch_destroy(g_dpp);
+        fault_glue_destroy(g_fault_glue);
         matcher_free(g_matcher);
-        g_matcher = NULL;
         return 1;
     }
 
-    dispatch_context_t *ctp = dispatch_context_alloc(dpp);
+    dispatch_context_t *ctp = dispatch_context_alloc(g_dpp);
     if (ctp == NULL) {
         perror("standin replay: dispatch_context_alloc");
-        resmgr_detach(dpp, resmgr_id, _RESMGR_DETACH_ALL | _RESMGR_DETACH_CLOSE);
-        dispatch_destroy(dpp);
+        (void)resmgr_detach(g_dpp, g_resmgr_id,
+                            _RESMGR_DETACH_ALL | _RESMGR_DETACH_CLOSE);
+        pending_queue_free(g_pending_q);
+        g_pending_q = NULL;
+        (void)ConnectDetach(g_pulse_coid);
+        (void)pulse_detach(g_dpp, g_vanish_pulse_code, 0);
+        (void)pulse_detach(g_dpp, pulse_code, 0);
+        dispatch_destroy(g_dpp);
+        fault_glue_destroy(g_fault_glue);
         matcher_free(g_matcher);
-        g_matcher = NULL;
         return 1;
     }
 
@@ -738,12 +850,23 @@ int standin_replay_main(int argc, char **argv) {
         dispatch_handler(ready);
     }
 
-    resmgr_detach(dpp, resmgr_id, _RESMGR_DETACH_ALL | _RESMGR_DETACH_CLOSE);
+    if (g_vanish_timer_armed) {
+        (void)timer_delete(g_vanish_timer);
+        g_vanish_timer_armed = false;
+    }
+    if (g_resmgr_id != -1) {
+        (void)resmgr_detach(g_dpp, g_resmgr_id,
+                            _RESMGR_DETACH_ALL | _RESMGR_DETACH_CLOSE);
+        g_resmgr_id = -1;
+    }
     pending_drain_shutdown(g_pending_q);
-    (void)pulse_detach(dpp, pulse_code, 0);
-    (void)ConnectDetach(pulse_coid);
+    (void)pulse_detach(g_dpp, g_vanish_pulse_code, 0);
+    (void)pulse_detach(g_dpp, pulse_code, 0);
+    (void)ConnectDetach(g_pulse_coid);
+    g_pulse_coid = -1;
     dispatch_context_free(ctp);
-    dispatch_destroy(dpp);
+    dispatch_destroy(g_dpp);
+    g_dpp = NULL;
 
     uint64_t delays_ok = 0ULL;
     uint64_t unblocks = 0ULL;
@@ -754,14 +877,17 @@ int standin_replay_main(int argc, char **argv) {
 
     fprintf(stderr,
             "standin replay: shutdown requests_served=%llu mismatches=%zu "
-            "faults=%u delays=%llu unblocks=%llu drained=%llu stale_pulses=%llu\n",
+            "faults=%u delays=%llu unblocks=%llu drained=%llu "
+            "stale_pulses=%llu vanishes=%llu recoveries=%llu\n",
             (unsigned long long)g_reqs_served,
             matcher_total_mismatches(g_matcher),
             fault_glue_injected_total(g_fault_glue),
             (unsigned long long)delays_ok,
             (unsigned long long)unblocks,
             (unsigned long long)drained,
-            (unsigned long long)stale_pulses);
+            (unsigned long long)stale_pulses,
+            (unsigned long long)g_vanishes,
+            (unsigned long long)g_recoveries);
 
     pending_queue_free(g_pending_q);
     g_pending_q = NULL;
