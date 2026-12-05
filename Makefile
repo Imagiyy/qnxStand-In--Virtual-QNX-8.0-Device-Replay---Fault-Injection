@@ -6,7 +6,7 @@ HOST_LDFLAGS := -fsanitize=address,undefined
 
 QCC          ?= qcc
 QCC_TARGET   := -Vgcc_ntox86_64
-QNX_CFLAGS   := $(QCC_TARGET) -Wall -Wextra -Werror -O2 -Iinclude
+QNX_CFLAGS   := $(QCC_TARGET) -Wall -Wextra -Werror -O2 -Iinclude -Icore
 QNX_LDFLAGS  := $(QCC_TARGET)
 
 BUILD_HOST   := build/host
@@ -17,7 +17,7 @@ CORE_OBJS    := $(patsubst core/%.c,$(BUILD_HOST)/%.o,$(CORE_SRCS))
 HOST_TESTS   := $(wildcard tests/host/*.c)
 HOST_BINS    := $(patsubst tests/host/%.c,$(BUILD_HOST)/%,$(HOST_TESTS))
 
-QNX_M1_BINS  := $(BUILD_QNX)/sensor_real $(BUILD_QNX)/standin_proxy $(BUILD_QNX)/test_client
+QNX_BINS     := $(BUILD_QNX)/standin $(BUILD_QNX)/sensor_real $(BUILD_QNX)/standin_proxy $(BUILD_QNX)/test_client
 
 QNX_IP       ?=
 QNX_USER     ?= root
@@ -54,6 +54,9 @@ test-host: host $(HOST_BINS)
 		done; \
 	fi
 
+$(BUILD_QNX)/standin: qnx/main.c qnx/record.c core/trace.c core/trace.h include/standin_trace.h | $(BUILD_QNX)
+	$(QCC) $(QNX_CFLAGS) qnx/main.c qnx/record.c core/trace.c $(QNX_LDFLAGS) -o $@
+
 $(BUILD_QNX)/sensor_real: qnx/sensor_real.c include/sensor_proto.h | $(BUILD_QNX)
 	$(QCC) $(QNX_CFLAGS) $< $(QNX_LDFLAGS) -o $@
 
@@ -63,15 +66,15 @@ $(BUILD_QNX)/standin_proxy: qnx/standin_proxy.c | $(BUILD_QNX)
 $(BUILD_QNX)/test_client: qnx/test_client.c include/sensor_proto.h | $(BUILD_QNX)
 	$(QCC) $(QNX_CFLAGS) $< $(QNX_LDFLAGS) -o $@
 
-qnx: $(QNX_M1_BINS)
-	@echo "[qnx] built: $(QNX_M1_BINS)"
+qnx: $(QNX_BINS)
+	@echo "[qnx] built: $(QNX_BINS)"
 
 deploy: qnx
 	@if [ -z "$(QNX_IP)" ]; then \
 		echo "Usage: make deploy QNX_IP=<target-ip>" >&2; \
 		exit 2; \
 	fi
-	scp -P $(QNX_PORT) $(QNX_M1_BINS) $(QNX_USER)@$(QNX_IP):$(QNX_DEST)
+	scp -O -P $(QNX_PORT) $(QNX_BINS) $(QNX_USER)@$(QNX_IP):$(QNX_DEST)
 
 clean:
 	rm -rf build
