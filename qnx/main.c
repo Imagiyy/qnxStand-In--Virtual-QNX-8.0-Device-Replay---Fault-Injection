@@ -1,5 +1,5 @@
 /*
- * main.c - CLI entrypoint for `standin` (M3: record, dump).
+ * main.c - CLI entrypoint for `standin` (M4b: record, replay, dump).
  */
 #include <stdbool.h>
 #include <stdio.h>
@@ -8,6 +8,7 @@
 #include "trace.h"
 
 int standin_record_main(int argc, char **argv);
+int standin_replay_main(int argc, char **argv);
 
 static const char *op_str(uint8_t op) {
     switch (op) {
@@ -102,7 +103,7 @@ static int standin_dump_main(int argc, char **argv) {
 
 static void print_main_usage(void) {
     fprintf(stderr,
-            "Usage: standin <record|dump> [options]\n");
+            "Usage: standin <record|replay|dump> [options]\n");
 }
 
 int main(int argc, char **argv) {
@@ -113,6 +114,9 @@ int main(int argc, char **argv) {
 
     if (strcmp(argv[1], "record") == 0) {
         return standin_record_main(argc - 1, argv + 1);
+    }
+    if (strcmp(argv[1], "replay") == 0) {
+        return standin_replay_main(argc - 1, argv + 1);
     }
     if (strcmp(argv[1], "dump") == 0) {
         return standin_dump_main(argc - 1, argv + 1);

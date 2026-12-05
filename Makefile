@@ -54,8 +54,12 @@ test-host: host $(HOST_BINS)
 		done; \
 	fi
 
-$(BUILD_QNX)/standin: qnx/main.c qnx/record.c core/trace.c core/trace.h include/standin_trace.h | $(BUILD_QNX)
-	$(QCC) $(QNX_CFLAGS) qnx/main.c qnx/record.c core/trace.c $(QNX_LDFLAGS) -o $@
+$(BUILD_QNX)/standin: qnx/main.c qnx/record.c qnx/replay.c \
+                     core/trace.c core/matcher.c core/fault_cfg.c core/fault_engine.c \
+                     core/trace.h core/matcher.h core/fault_cfg.h core/fault_engine.h \
+                     include/standin_trace.h include/standin_fault.h | $(BUILD_QNX)
+	$(QCC) $(QNX_CFLAGS) qnx/main.c qnx/record.c qnx/replay.c \
+		core/trace.c core/matcher.c core/fault_cfg.c core/fault_engine.c $(QNX_LDFLAGS) -o $@
 
 $(BUILD_QNX)/sensor_real: qnx/sensor_real.c include/sensor_proto.h | $(BUILD_QNX)
 	$(QCC) $(QNX_CFLAGS) $< $(QNX_LDFLAGS) -o $@
