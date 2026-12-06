@@ -66,7 +66,11 @@ ssh "root@${TARGET_HOST}" "uname -a"
 
 ### 1. Build on Linux Host
 
+Run in **`bash`** (not `zsh` — `qnxsdp-env.sh` requires `bash`) from the repository root (`cd ~/Downloads/qnx`):
+
 ```sh
+bash
+cd ~/Downloads/qnx
 . ~/qnx800/qnxsdp-env.sh
 make host        # Host-portable core/ objects + build/host/standin_host (zero QNX headers)
 make test-host   # Section 4.6(i) report/source token check + ASan/UBSan C tests + Python generator tests
@@ -84,9 +88,9 @@ make deploy QNX_IP="${TARGET_HOST}"
 
 *(Note: `make deploy` does not generate `synth_faults/*.yaml` — run Step 6 below before executing `tests/run_ci_suite.sh`.)*
 
-### 3. M1 Risk Gate Parity Check (Target)
+### 3. M1 Risk Gate Parity Check (Run on QNX Target via SSH)
 
-Verify transparent forwarding through `standin_proxy` matches direct access to `sensor_real`:
+Verify transparent forwarding through `standin_proxy` matches direct access to `sensor_real` (run inside `ssh "root@${TARGET_HOST}"`, not on the Linux host):
 
 ```sh
 /tmp/sensor_real &
@@ -97,9 +101,9 @@ diff /tmp/direct.out /tmp/proxy.out
 slay -f standin_proxy; slay -f sensor_real
 ```
 
-### 4. Record, Dump & Single-Session Demo Run (Target)
+### 4. Record, Dump & Single-Session Demo Run (Run on QNX Target via SSH)
 
-Record a deterministic single-session trace (`demo_client --naive` through `standin record` backed by `sensor_real`):
+Record a deterministic single-session trace (`demo_client --naive` through `standin record` backed by `sensor_real`) inside `ssh "root@${TARGET_HOST}"`:
 
 ```sh
 slay -f standin; slay -f sensor_real; slay -f demo_client
