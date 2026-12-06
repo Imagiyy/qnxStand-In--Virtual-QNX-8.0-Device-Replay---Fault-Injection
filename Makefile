@@ -23,6 +23,9 @@ QNX_IP       ?=
 QNX_USER     ?= root
 QNX_PORT     ?= 22
 QNX_DEST     ?= /tmp/
+SSH_HOST     := $(patsubst [%],%,$(QNX_IP))
+SCP_HOST     := $(if $(filter [%],$(QNX_IP)),$(QNX_IP),$(if $(findstring :,$(QNX_IP)),[$(QNX_IP)],$(QNX_IP)))
+QNX_DEST_DIR := $(patsubst %/,%,$(QNX_DEST))
 
 .PHONY: all host test-host section8-check secpol qnx deploy clean
 
@@ -104,7 +107,9 @@ deploy: qnx
 		echo "Usage: make deploy QNX_IP=<target-ip>" >&2; \
 		exit 2; \
 	fi
-	scp -O -P $(QNX_PORT) $(QNX_BINS) $(QNX_USER)@$(QNX_IP):$(QNX_DEST)
+	ssh -p $(QNX_PORT) $(QNX_USER)@$(SSH_HOST) "mkdir -p $(QNX_DEST_DIR)/faults $(QNX_DEST_DIR)/synth_faults"
+	scp -O -P $(QNX_PORT) $(QNX_BINS) tests/data/sensor_session.bin tests/run_ci_suite.sh $(QNX_USER)@$(SCP_HOST):$(QNX_DEST_DIR)/
+	scp -O -P $(QNX_PORT) faults/*.yaml $(QNX_USER)@$(SCP_HOST):$(QNX_DEST_DIR)/faults/
 
 clean:
 	rm -rf build

@@ -209,6 +209,8 @@ if [ -f "${SYNTH_DIR}/01_hang_after_cfg.yaml" ]; then
     run_test_case "synth_01_hang_after_cfg" 0 \
         "${SESSION_TRACE}" "${SYNTH_DIR}/01_hang_after_cfg.yaml" \
         "${TEST_CLIENT} --timeout-ms 200 --retry 2 ${MOUNT_DEV}" 5 "05_synth_01_hang" ""
+else
+    record_case_result 0 "synth_01_hang_after_cfg" "missing ${SYNTH_DIR}/01_hang_after_cfg.yaml"
 fi
 
 if [ -f "${SYNTH_DIR}/02_bitflip_nonzero.yaml" ]; then
@@ -223,12 +225,16 @@ if [ -f "${SYNTH_DIR}/03_eagain_burst.yaml" ]; then
     run_test_case "synth_03_eagain_burst" 0 \
         "${SESSION_TRACE}" "${SYNTH_DIR}/03_eagain_burst.yaml" \
         "${TEST_CLIENT} ${MOUNT_DEV}" 5 "05_synth_03_eagain" ""
+else
+    record_case_result 0 "synth_03_eagain_burst" "missing ${SYNTH_DIR}/03_eagain_burst.yaml"
 fi
 
 if [ -f "${SYNTH_DIR}/04_delay_end.yaml" ]; then
     run_test_case "synth_04_delay_end" 0 \
         "${SESSION_TRACE}" "${SYNTH_DIR}/04_delay_end.yaml" \
         "${TEST_CLIENT} ${MOUNT_DEV}" 5 "05_synth_04_delay" ""
+else
+    record_case_result 0 "synth_04_delay_end" "missing ${SYNTH_DIR}/04_delay_end.yaml"
 fi
 
 # 5b. Corrupt + Vanish combined gate (corrupt_vanish.yaml paired with sensor_session.bin + test_client; expect nonzero -> test rc=0)
