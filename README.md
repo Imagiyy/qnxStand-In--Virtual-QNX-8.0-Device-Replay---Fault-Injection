@@ -23,6 +23,8 @@ ssh "root@${TARGET_IP}" 'uname -a'
 
 *(If your host bridge setup uses IPv6 link-local addressing instead — for example `fe80::5054:ff:fea4:560%br0` on `br0` — connect with `ssh root@fe80::5054:ff:fea4:560%br0 'uname -a'` and wrap the address in brackets and quotes for `scp -O`, e.g., `'root@[fe80::5054:ff:fea4:560%br0]:/tmp/'`.)*
 
+- **VM-access fallback:** If `mkqnximage --getip` fails or host bridge routes conflict, run `ifconfig` on the QEMU serial console to read the guest IP and add a direct host route (for example `sudo ip route replace <vm-ip>/32 dev br0`).
+
 ---
 
 ## Verified Targets
@@ -195,9 +197,11 @@ on -T standin_t /tmp/standin test \
 
 ### Known Limitations
 
-- **Fault actions on `OPEN` ([replay.c](qnx/replay.c)):**
-  - **`errno`: supported** — `replay_io_open()` calls `fault_glue_eval()` before `matcher_bind_open()` and returns `_RESMGR_ERRNO(fdec.err_value)` when `fdec.action == FAULT_ACT_ERRNO`, without consuming a trace session.
-  - **`delay`, `hang`, `corrupt`, and `vanish`: not applied on `OPEN`** — `replay_io_open()` only branches on `FAULT_ACT_ERRNO` and falls through to normal open for other actions. By contrast, `READ` (`replay_io_read()`) and `DEVCTL` (`replay_io_devctl()`, with `corrupt` gated on `out_bytes > 0`) implement `errno`, `hang`, `vanish`, `corrupt`, and `delay`; `WRITE` (`replay_io_write()`) implements `errno`, `hang`, `vanish`, and `delay`.
+- **Fault action coverage & target verification ([replay.c](qnx/replay.c)):**
+  - **`OPEN` (`replay_io_open()`):** **`errno`: implemented** (`replay_io_open()` calls `fault_glue_eval()` before `matcher_bind_open()` and returns `_RESMGR_ERRNO(fdec.err_value)` when `fdec.action == FAULT_ACT_ERRNO`, without consuming a trace session; no `OPEN` fault target test exists); **`delay`, `hang`, `corrupt`, and `vanish`: not applied on `OPEN`** (`replay_io_open()` only branches on `FAULT_ACT_ERRNO` and falls through to normal open for other actions).
+  - **`READ` (`replay_io_read()`):** `errno`, `hang`, `vanish`, `corrupt`, and `delay` are **implemented and target-verified on `READ`**.
+  - **`DEVCTL` (`replay_io_devctl()`):** `errno` is **implemented and target-verified** (`faults/errno_eio.yaml` injects `EIO` on `DEVCTL` in `tests/run_ci_suite.sh`); `hang`, `vanish`, `corrupt` (gated on `out_bytes > 0`), and `delay` are **implemented; target-verified on READ only** (no `DEVCTL` target fault test exists for those actions).
+  - **`WRITE` (`replay_io_write()`):** `errno`, `hang`, `vanish`, and `delay` are **implemented; target-verified on READ only** (no `WRITE` target fault test exists; `corrupt` is not implemented on `WRITE`).
 - **Execution & payload boundaries:**
   - No hardware interrupt/ISR simulation (replay operates strictly at the Resource Manager message layer).
   - Per-request transfers are capped at `64 KiB` (`TRACE_MAX_PAYLOAD` / `RECORD_MAX_IO` / `REPLAY_MAX_IO`): `read`/`write` beyond `64 KiB` produce a short transfer, and `devctl()` above `64 KiB` returns `EINVAL` in `qnx/record.c`.
