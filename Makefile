@@ -37,7 +37,10 @@ $(BUILD_HOST)/%.o: core/%.c | $(BUILD_HOST)
 $(BUILD_HOST)/%: tests/host/%.c $(CORE_OBJS) | $(BUILD_HOST)
 	$(HOST_CC) $(HOST_CFLAGS) $< $(CORE_OBJS) $(HOST_LDFLAGS) -o $@
 
-host: $(CORE_OBJS) | $(BUILD_HOST)
+$(BUILD_HOST)/standin_host: tools/standin_host.c $(CORE_OBJS) | $(BUILD_HOST)
+	$(HOST_CC) $(HOST_CFLAGS) $< $(CORE_OBJS) $(HOST_LDFLAGS) -o $@
+
+host: $(CORE_OBJS) $(BUILD_HOST)/standin_host | $(BUILD_HOST)
 	@if [ -z "$(CORE_SRCS)" ]; then \
 		echo "[host] skeleton ready (no core/*.c modules yet)"; \
 	else \
@@ -45,7 +48,7 @@ host: $(CORE_OBJS) | $(BUILD_HOST)
 	fi
 
 section8-check:
-	@if grep -rnEi 'latency|throughput|overhead|benchmark|µs|us/' core/report.c core/report.h tests/data/ qnx/ core/ include/ faults/ secpol/; then \
+	@if grep -rnEi 'latency|throughput|overhead|benchmark|µs|us/' core/report.c core/report.h tests/data/ qnx/ core/ include/ faults/ secpol/ tools/; then \
 		echo "ERROR: Section 8 forbidden timing/benchmark token found!" >&2; \
 		exit 1; \
 	fi
@@ -65,6 +68,8 @@ test-host: section8-check host $(HOST_BINS)
 			$$t || exit 1; \
 		done; \
 	fi
+	@echo "[test-host] running tests/host/test_ai_fault_gen.py"
+	python3 tests/host/test_ai_fault_gen.py
 
 $(BUILD_QNX)/standin: qnx/main.c qnx/record.c qnx/replay.c qnx/test.c qnx/fault_glue.c qnx/pending.c \
                      core/trace.c core/matcher.c core/fault_cfg.c core/fault_engine.c core/report.c \
