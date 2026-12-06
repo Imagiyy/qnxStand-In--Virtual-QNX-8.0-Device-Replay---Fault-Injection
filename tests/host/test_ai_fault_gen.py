@@ -91,22 +91,27 @@ class TestFaultSynthesis(unittest.TestCase):
         hang_yaml = (out_dir / "01_hang_after_cfg.yaml").read_text(encoding="utf-8")
         self.assertIn("action: hang", hang_yaml)
         self.assertIn("require_unblock: true", hang_yaml)
-        self.assertIn("0x40140501", hang_yaml)  # immediately follows SET_CFG 0x80140502
+        self.assertIn("client_exit: 0", hang_yaml)
+        self.assertIn("op: READ", hang_yaml)  # first READ after SET_CFG 0x80140502
         self.assertIn("ocb: 2", hang_yaml)
+        self.assertIn("Paired-Trace: sensor_session.bin", hang_yaml)
 
         flip_yaml = (out_dir / "02_bitflip_nonzero.yaml").read_text(encoding="utf-8")
         self.assertIn("action: corrupt", flip_yaml)
         self.assertIn("mode: flip", flip_yaml)
+        self.assertIn("client_exit: 0", flip_yaml)
         self.assertIn("offset: 4", flip_yaml)  # first non-zero byte in sensor_session READ #1
         self.assertIn("mask: 0x01", flip_yaml)
 
         eagain_yaml = (out_dir / "03_eagain_burst.yaml").read_text(encoding="utf-8")
         self.assertIn("action: errno", eagain_yaml)
         self.assertIn("value: EAGAIN", eagain_yaml)
+        self.assertIn("client_exit: nonzero", eagain_yaml)
         self.assertIn("from: 2, count: 3", eagain_yaml)
 
         delay_yaml = (out_dir / "04_delay_end.yaml").read_text(encoding="utf-8")
         self.assertIn("action: delay", delay_yaml)
+        self.assertIn("client_exit: 0", delay_yaml)
         self.assertIn("from: 3, count: 2", delay_yaml)
 
     def test_rejects_unreachable_rule_before_accepting(self) -> None:

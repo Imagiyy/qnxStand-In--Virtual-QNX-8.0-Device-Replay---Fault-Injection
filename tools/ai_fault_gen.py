@@ -89,6 +89,8 @@ def format_match(
 
 def render_yaml(
     mode_label: str,
+    paired_trace: str,
+    paired_client: str,
     scenario: str,
     seed: int,
     expect_exit: str,
@@ -99,6 +101,7 @@ def render_yaml(
 ) -> str:
     lines = [
         f"# Mode: {mode_label}",
+        f"# Paired-Trace: {paired_trace} (client: {paired_client})",
         f"# Rationale: {rationale}",
         f'scenario: "{scenario}"',
         f"seed: {seed}",
@@ -113,7 +116,7 @@ def render_yaml(
 
 
 def synth_hang_after_cfg(
-    records: List[Dict[str, Any]], mode_label: str, seed: int
+    records: List[Dict[str, Any]], mode_label: str, paired_trace: str, seed: int
 ) -> Tuple[str, str]:
     cfg_idx: Optional[int] = None
     for idx, r in enumerate(records):
@@ -129,14 +132,23 @@ def synth_hang_after_cfg(
     target_idx: Optional[int] = None
     if cfg_idx is not None:
         cfg_ocb = int(records[cfg_idx]["ocb_id"])
+        # Prefer the first READ after config DEVCTL so TimerTimeout-capable
+        # read clients (test_client --timeout-ms/--retry, demo_client --robust)
+        # unblock cleanly; fall back to next I/O op only if no READ exists.
         for idx in range(cfg_idx + 1, len(records)):
             r = records[idx]
-            if int(r["ocb_id"]) == cfg_ocb and r["op"] in ("READ", "DEVCTL", "WRITE"):
+            if int(r["ocb_id"]) == cfg_ocb and r["op"] == "READ":
                 target_idx = idx
                 break
         if target_idx is None:
             for idx in range(cfg_idx + 1, len(records)):
-                if records[idx]["op"] in ("READ", "DEVCTL", "WRITE"):
+                r = records[idx]
+                if int(r["ocb_id"]) == cfg_ocb and r["op"] in ("READ", "DEVCTL", "WRITE"):
+                    target_idx = idx
+                    break
+        if target_idx is None:
+            for idx in range(cfg_idx + 1, len(records)):
+                if records[idx]["op"] == "READ":
                     target_idx = idx
                     break
 
@@ -157,8 +169,8 @@ def synth_hang_after_cfg(
     if cfg_idx is not None:
         cfg_r = records[cfg_idx]
         rationale = (
-            f"hang on {op} seq={tr['seq']} (ocb={ocb}, occ={occ}) immediately "
-            f"following config DEVCTL seq={cfg_r['seq']} dcmd={cfg_r['flags_or_dcmd']}"
+            f"hang on first {op} seq={tr['seq']} (ocb={ocb}, occ={occ}) after "
+            f"config DEVCTL seq={cfg_r['seq']} dcmd={cfg_r['flags_or_dcmd']}"
         )
     else:
         rationale = f"hang on {op} seq={tr['seq']} (ocb={ocb}, occ={occ})"
@@ -166,6 +178,8 @@ def synth_hang_after_cfg(
     match_str = format_match(op, dcmd=dcmd, ocb_id=ocb, occurrence=occ)
     yaml_text = render_yaml(
         mode_label=mode_label,
+        paired_trace=paired_trace,
+        paired_client="test_client --timeout-ms 200 --retry 2 (or demo_client --robust)",
         scenario="synth_hang_after_cfg",
         seed=seed,
         expect_exit="0",
@@ -181,7 +195,7 @@ def synth_hang_after_cfg(
 
 
 def synth_bitflip_nonzero(
-    records: List[Dict[str, Any]], mode_label: str, seed: int
+    records: List[Dict[str, Any]], mode_label: str, paired_trace: str, seed: int
 ) -> Tuple[str, str]:
     chosen: Optional[Tuple[int, int, int]] = None  # (idx, offset, byte_val)
     for prefer_op in ("READ", "DEVCTL"):
@@ -214,9 +228,11 @@ def synth_bitflip_nonzero(
 
     yaml_text = render_yaml(
         mode_label=mode_label,
+        paired_trace=paired_trace,
+        paired_client="test_client (or demo_client; no client payload validator so exit=0)",
         scenario="synth_bitflip_nonzero_byte",
         seed=seed,
-        expect_exit="nonzero",
+        expect_exit="0",
         max_mismatches=0,
         require_unblock=False,
         rules_lines=[
@@ -229,7 +245,8 @@ def synth_bitflip_nonzero(
         ],
         rationale=(
             f"bit-flip non-zero byte (0x{byte_val:02x}) at offset {offset} of "
-            f"{op} seq={tr['seq']} (ocb={ocb}, occ={occ})"
+            f"{op} seq={tr['seq']} (ocb={ocb}, occ={occ}); clients exit 0 without "
+            "payload checksum validation"
         ),
     )
     return "02_bitflip_nonzero.yaml", yaml_text
@@ -244,7 +261,7 @@ def choose_stream_op(records: List[Dict[str, Any]]) -> Tuple[str, int]:
 
 
 def synth_eagain_burst(
-    records: List[Dict[str, Any]], mode_label: str, seed: int
+    records: List[Dict[str, Any]], mode_label: str, paired_trace: str, seed: int
 ) -> Tuple[str, str]:
     op, total = choose_stream_op(records)
     if total >= 3:
@@ -257,9 +274,11 @@ def synth_eagain_burst(
     match_str = format_match(op, from_occ=start, count=count)
     yaml_text = render_yaml(
         mode_label=mode_label,
+        paired_trace=paired_trace,
+        paired_client="test_client (or demo_client; neither retries EAGAIN, so exit=nonzero)",
         scenario="synth_eagain_burst",
         seed=seed,
-        expect_exit="0",
+        expect_exit="nonzero",
         max_mismatches=0,
         require_unblock=False,
         rules_lines=[
@@ -276,7 +295,7 @@ def synth_eagain_burst(
 
 
 def synth_delay_near_end(
-    records: List[Dict[str, Any]], mode_label: str, seed: int
+    records: List[Dict[str, Any]], mode_label: str, paired_trace: str, seed: int
 ) -> Tuple[str, str]:
     op, total = choose_stream_op(records)
     start = max(1, total - 1)
@@ -285,6 +304,8 @@ def synth_delay_near_end(
     match_str = format_match(op, from_occ=start, count=count)
     yaml_text = render_yaml(
         mode_label=mode_label,
+        paired_trace=paired_trace,
+        paired_client="test_client (or demo_client --timeout-ms 400)",
         scenario="synth_delay_near_end",
         seed=seed,
         expect_exit="0",
@@ -304,13 +325,13 @@ def synth_delay_near_end(
 
 
 def synthesize_deterministic(
-    records: List[Dict[str, Any]], seed: int
+    records: List[Dict[str, Any]], seed: int, paired_trace: str = "trace.bin"
 ) -> List[Tuple[str, str]]:
     return [
-        synth_hang_after_cfg(records, DEFAULT_MODE_LABEL, seed),
-        synth_bitflip_nonzero(records, DEFAULT_MODE_LABEL, seed),
-        synth_eagain_burst(records, DEFAULT_MODE_LABEL, seed),
-        synth_delay_near_end(records, DEFAULT_MODE_LABEL, seed),
+        synth_hang_after_cfg(records, DEFAULT_MODE_LABEL, paired_trace, seed),
+        synth_bitflip_nonzero(records, DEFAULT_MODE_LABEL, paired_trace, seed),
+        synth_eagain_burst(records, DEFAULT_MODE_LABEL, paired_trace, seed),
+        synth_delay_near_end(records, DEFAULT_MODE_LABEL, paired_trace, seed),
     ]
 
 
@@ -485,7 +506,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.llm:
         candidates = synthesize_via_llm(records, args.seed, args.llm_url)
     else:
-        candidates = synthesize_deterministic(records, args.seed)
+        candidates = synthesize_deterministic(
+            records, args.seed, paired_trace=Path(args.trace).name
+        )
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -506,7 +529,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         os.replace(tmp_path, final_path)
         accepted.append({"file": str(final_path), "check": check_line})
 
-    print(json.dumps({"mode": mode_label, "generated": accepted}, indent=2))
+    print(
+        json.dumps(
+            {
+                "mode": mode_label,
+                "paired_trace": args.trace,
+                "generated": accepted,
+            },
+            indent=2,
+        )
+    )
     return 0
 
 
