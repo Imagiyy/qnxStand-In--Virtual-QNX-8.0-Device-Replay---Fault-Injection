@@ -294,7 +294,7 @@ Take a cold snapshot in Terminal 2 (**[HOST]**, stopping the VM cleanly first â€
 )
 ```
 
-Restart the VM in Terminal 1 (`cd ~/qnx_target && mkqnximage --run`), then push `standin_secpol.bin` and `secpolpush` from Terminal 2 (**[HOST]**):
+Restart the VM in Terminal 1 (`cd ~/qnx_target && mkqnximage --run`), re-check `ifconfig` in Terminal 1 and update `TARGET_HOST` / `SCP_HOST` in Terminal 2 if the address changed, then push `standin_secpol.bin` and `secpolpush` from Terminal 2 (**[HOST]**):
 
 ```sh
 scp -O build/qnx/standin_secpol.bin "$QNX_TARGET/x86_64/bin/secpolpush" "root@${SCP_HOST}:/tmp/"
@@ -327,7 +327,8 @@ backend driver path during `standin record` was **not** verified.
 | `slay: command not found` or `/tmp/sensor_real: No such file` | You typed a `[QNX]` command on your laptop; run `ssh "root@${TARGET_HOST}"` first |
 | `Usage: make deploy QNX_IP=<target-ip>` | `TARGET_HOST` is empty in your current shell; re-run step 2d |
 | `ssh` hangs or `No route to host` | Re-check `ifconfig` (2c) and `ip link` bridge name (2d); for IPv4 AutoIP run `sudo ip route replace <ip>/32 dev <bridge>`; verify Terminal 1 is still running |
-| `Permission denied (publickey)` on `ssh root@...` | Rebuild the VM image with `--ssh-ident="$HOME/.ssh/id_ed25519.pub"` (step 2a), or enter password `root` if prompted |
+| `Permission denied (publickey)` on `ssh root@...` | Rebuild the VM image with `--ssh-ident="$HOME/.ssh/id_ed25519.pub"` (step 2a) |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED!` / `host key changed` | Clear the old entry after rebuilding a VM: `ssh-keygen -R "<address>"` |
 | `/dev/sensor0: No such file or directory` | `standin replay` / `record` is not running; check `pidin \| grep standin` |
 | Stale processes confuse results | `slay -f standin; slay -f sensor_real; slay -f demo_client` inside `[QNX]` |
 | Suite fails on `synth_*` or count is not 25 | Run the `ai_fault_gen.py` + `scp` of `/tmp/synth_faults/*.yaml` in step 3b |

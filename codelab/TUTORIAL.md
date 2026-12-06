@@ -21,52 +21,60 @@ This step-by-step codelab walks through building **Stand-In**, recording a real 
 ## Step 0: Prerequisites (SDP 8.0, QEMU x86_64 VM, Snapshot, VM Access)
 
 You need:
-- Linux host with **QNX SDP 8.0** installed (`~/qnx800/qnxsdp-env.sh`), `gcc`, and Python 3 (`stdlib` only).
-- A working **QEMU x86_64 QNX 8.0 VM** workspace (for example `~/qnx_target` managed by `mkqnximage`).
+- Linux x86_64 host with `git`, `make`, `gcc`, `python3` (`stdlib` only), `openssh-clients` (`ssh`/`scp`/`ssh-keygen`), `qemu-system-x86_64`, and `brctl` (`bridge-utils`, required by `mkqnximage`'s bridge setup script).
+- **QNX SDP 8.0** installed (`~/qnx800/qnxsdp-env.sh`), plus `sudo` rights for QEMU bridge networking (`br0` or `virbr0`).
+- **Bash rule:** Switch every host terminal to `bash` first (`bash` + Enter) before pasting commands (`qnxsdp-env.sh` fails in `zsh`, and pasting `bash` together with other lines pauses at an interactive `bash-...$` prompt).
 
-### Take a cold VM snapshot before testing
+### One-time: build the QEMU x86_64 QNX 8.0 VM image (skip if `~/qnx_target/output/ifs.bin` already exists)
 
-**Command** (run inside `bash` so `qnxsdp-env.sh` sources cleanly):
+**Command** (Terminal 1, already in `bash`):
 
 ```sh
-bash -c '
+[ -f ~/.ssh/id_ed25519.pub ] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
+. ~/qnx800/qnxsdp-env.sh
+mkdir -p ~/qnx_target && cd ~/qnx_target
+mkqnximage --type=qemu --arch=x86_64 --ssh-ident="$HOME/.ssh/id_ed25519.pub" --build
+```
+
+### Take a cold VM snapshot and boot the interactive VM console
+
+**Command** (Terminal 1, in `bash` — leave Terminal 1 open as the VM serial console):
+
+```sh
 . ~/qnx800/qnxsdp-env.sh
 cd ~/qnx_target
 mkqnximage --stop
 cp -a output "output_snapshot_$(date +%Y%m%d_%H%M)"
-mkqnximage --run=-h
-'
+mkqnximage --run
 ```
+
+Wait for `Startup complete` in Terminal 1, press **Enter** once to reach `#`, and run `ifconfig` on the VM console to read the `vtnet0` IPv6 link-local (`fe80::...`) or IPv4 (`169.254.x.x` / DHCP) address. *(If you pass `mkqnximage --run=-h`, QEMU runs headless in the background with console output logged to `output/qemu.out` and no interactive console in that terminal; stop headless VMs with `mkqnximage --stop`.)*
 
 ### Set `TARGET_HOST` and verify SSH connectivity
 
-Read the guest NIC address using `ifconfig` on the QEMU serial console, set `TARGET_HOST` and `SCP_HOST`, and test with `ssh`:
+Open Terminal 2, enter `bash` first (`bash` + Enter), check your host bridge name (`ip link | grep -E 'br0|virbr0'`), set `TARGET_HOST` and `SCP_HOST` from `ifconfig`, and test with `ssh`:
 
-**Command:**
-
-```sh
-TARGET_HOST="<vm-ip>"
-SCP_HOST="${TARGET_HOST}"
-ssh "root@${TARGET_HOST}" "uname -a"
-```
-
-**Fallback (check your bridge name with `ip link` — it may differ from `br0`):**
-- **IPv4 address (e.g., AutoIP):** add a direct host route:
-  ```sh
-  sudo ip route replace <ip>/32 dev <bridge>
-  ssh "root@${TARGET_HOST}" "uname -a"
-  ```
-- **IPv6 link-local (`fe80::...`):** no route is needed — just append the `%<bridge>` scope suffix (and bracket `SCP_HOST` for `scp -O`).
-
-*(Note: `mkqnximage --getip` works on DHCP-backed setups, but can fail with `Failed to find address` on AutoIP or isolated bridge setups — so serial-console `ifconfig` is the primary method.)*
-
-**Example (IPv6 link-local with `%<bridge>` scope, observed on QEMU using `br0`):**
+**Command** (Terminal 2, in `bash`):
 
 ```sh
+# Option A: IPv6 link-local (recommended; no route needed, replace %br0 if your bridge differs):
 TARGET_HOST="fe80::5054:ff:fea4:560%br0"
 SCP_HOST="[${TARGET_HOST}]"
+
+# Option B: IPv4 address:
+# TARGET_HOST="169.254.100.82"
+# SCP_HOST="${TARGET_HOST}"
+
 ssh "root@${TARGET_HOST}" "uname -a"
 ```
+
+**Fallback (if IPv4 AutoIP `169.254.x.x` is unreachable):** add a direct host route using your bridge from `ip link`:
+  ```sh
+  sudo ip route replace 169.254.100.82/32 dev br0   # match your IP and bridge
+  ssh "root@${TARGET_HOST}" "uname -a"
+  ```
+
+*(Note: `mkqnximage --getip` works on DHCP-backed setups, but often hangs or prints `Failed to find address` on AutoIP setups — reading `ifconfig` from the interactive `mkqnximage --run` console always works.)*
 
 **Expected output:**
 
@@ -75,31 +83,32 @@ QNX noname 8.0.0 <build-timestamp> x86pc x86_64
 ```
 
 **If this fails:**
-- `mkqnximage: command not found` or `This script can be sourced only from bash`: always source `qnxsdp-env.sh` from `bash`, not `zsh`.
-- Never copy `output/` while QEMU is running (`mkqnximage --stop` avoids snapshotting mid-write). If `mkqnximage --run=-h` runs inside a non-interactive script that reaps child processes on exit, start QEMU from a persistent terminal/daemon session.
-- `No route to host` or `Connection timed out`: re-check `ifconfig` on the QEMU serial console and `ip link` on the host; for IPv4 run `sudo ip route replace <ip>/32 dev <bridge>`, or for IPv6 link-local use the `%<bridge>` scope suffix with no route.
+- `mkqnximage: command not found` or `This script can be sourced only from bash`: run `bash` + Enter first on your host terminal, then source `qnxsdp-env.sh`.
+- Never copy `output/` while QEMU is running (`mkqnximage --stop` avoids snapshotting mid-write). If `mkqnximage --run=-h` runs inside a non-interactive script that reaps child processes on exit, start QEMU with `mkqnximage --run` in a persistent terminal.
+- `No route to host` or `Connection timed out`: re-check `ifconfig` on Terminal 1 and `ip link` on Terminal 2; for IPv4 run `sudo ip route replace <ip>/32 dev <bridge>`, or for IPv6 link-local use `%<bridge>` with no route.
+- `Permission denied (publickey)`: rebuild the VM image with `--ssh-ident="$HOME/.ssh/id_ed25519.pub"` above.
+- `REMOTE HOST IDENTIFICATION HAS CHANGED!` / `host key changed`: after rebuilding a VM image, run `ssh-keygen -R "<address>"`.
 
 ---
 
-## Step 1: Build (`make qnx`) and Deploy to Target
+## Step 1: Build (`make test-host`, `make qnx`) and Deploy to Target (`make deploy`)
 
-From the repository root on your Linux host, cross-compile all QNX x86_64 binaries (`qcc -Vgcc_ntox86_64 -Wall -Wextra -Werror -O2`) and deploy binaries, traces, fault specs, and the CI script to `/tmp/` on QEMU.
+From the repository root in Terminal 2 (`bash`), run the host tests (`make test-host`), cross-compile all QNX x86_64 binaries (`qcc -Vgcc_ntox86_64 -Wall -Wextra -Werror -O2`), and deploy binaries, `tests/data/sensor_session.bin`, `tests/run_ci_suite.sh`, and `faults/*.yaml` to `/tmp/` on QEMU via `make deploy` (handles both IPv4 and IPv6 `QNX_IP` values):
 
 **Command:**
 
 ```sh
 . ~/qnx800/qnxsdp-env.sh
+make test-host
 make qnx
-scp -O build/qnx/standin build/qnx/sensor_real build/qnx/standin_proxy \
-  build/qnx/test_client build/qnx/demo_client tests/data/sensor_session.bin \
-  tests/run_ci_suite.sh "root@${SCP_HOST}:/tmp/"
-ssh "root@${TARGET_HOST}" "mkdir -p /tmp/faults /tmp/synth_faults"
-scp -O faults/*.yaml "root@${SCP_HOST}:/tmp/faults/"
+make deploy QNX_IP="${TARGET_HOST}"
 ```
 
 **Expected output:**
 
 ```text
+[section8-check] report templates and sources clean
+...
 QNX_HOST=/home/abrar/qnx800/host/linux/x86_64
 QNX_TARGET=/home/abrar/qnx800/target/qnx
 MAKEFLAGS=-I/home/abrar/qnx800/target/qnx/usr/include
@@ -110,7 +119,8 @@ Followed by `100%` transfer lines for `standin`, `sensor_real`, `standin_proxy`,
 
 **If this fails:**
 - `qcc: not found`: verify `. ~/qnx800/qnxsdp-env.sh` ran in your active `bash` shell (`echo "$QNX_HOST"` is non-empty).
-- `scp` fails with subsystem/sftp error: keep `-O` (legacy SCP protocol; QNX minimal images may omit `sftp-server`). If `TARGET_HOST` is an IPv6 address, keep `SCP_HOST="[${TARGET_HOST}]"` bracketed.
+- `Usage: make deploy QNX_IP=<target-ip>`: re-run Step 0 so `TARGET_HOST` is set in Terminal 2.
+- `scp` fails with subsystem/sftp error: `make deploy` keeps `-O` (legacy SCP) and auto-brackets IPv6 addresses.
 
 ---
 
@@ -359,7 +369,7 @@ scp -O /tmp/synth_faults/*.yaml "root@${SCP_HOST}:/tmp/synth_faults/"
 
 ## Step 7: Run the Full Target CI Suite ([run_ci_suite.sh](../tests/run_ci_suite.sh))
 
-Execute the POSIX `sh` target verification suite. It runs `slay -f` cleanup, executes every `standin test` case and `--check-faults` check, verifies zero leftover processes and zero unexpected `REPLY`-blocked threads via `pidin` after each case, and writes HTML/JSON reports under `/tmp/ci_reports/`.
+Ensure both **Step 1** (`make deploy`) and **Step 6** (`tools/ai_fault_gen.py` + `scp` to `/tmp/synth_faults/`) have been run first — all four synthesized YAML scenarios record `FAIL` if missing. Execute the POSIX `sh` target verification suite. It runs `slay -f` cleanup, executes every `standin test` case, the `devc-ser8250` serial record/replay check, and `--check-faults` on every YAML file, verifies zero leftover processes and zero unexpected `REPLY`-blocked threads via `pidin` after each case, and writes HTML/JSON reports under `/tmp/ci_reports/`.
 
 **Command:**
 
@@ -384,6 +394,7 @@ PASS  synth_04_delay_end (standin test rc=0, expected 0)
 PASS  corrupt_vanish_test_client (standin test rc=0, expected 0)
 PASS  vanish_robust_recover (standin test rc=0, expected 0)
 PASS  bad_yaml_harness_err (standin test rc=2, expected 2)
+PASS  devc_ser8250_stty_echo_replay (/dev/ser3 stty diff=0, write ok, mismatches=0)
 PASS  check_corrupt_vanish.yaml (check-faults: scenario=sensor_corrupt_and_vanish rules=2 warnings=0)
 PASS  check_delay.yaml (check-faults: scenario=sensor_delay_on_reads rules=1 warnings=0)
 PASS  check_errno_eio.yaml (check-faults: scenario=sensor_devctl_eio rules=1 warnings=0)
@@ -397,7 +408,7 @@ PASS  check_synth_04_delay_end.yaml (check-faults: scenario=synth_delay_near_end
 PASS  check_demo_hang_read3.yaml (check-faults: scenario=demo_hang_on_read_3 rules=1 warnings=0)
 PASS  check_demo_delay.yaml (check-faults: scenario=sensor_delay_on_reads rules=1 warnings=0)
 PASS  check_demo_vanish_recover.yaml (check-faults: scenario=demo_vanish_recover_500ms rules=1 warnings=0)
-=== CI SUMMARY: passed=24 failed=0 reports=/tmp/ci_reports ===
+=== CI SUMMARY: passed=25 failed=0 reports=/tmp/ci_reports ===
 ```
 
 **If this fails:**
@@ -412,7 +423,7 @@ Compile [standin.pol](../secpol/standin.pol) on the host and push it strictly **
 
 > [!IMPORTANT]
 > **The Snapshot + Second-SSH-Session Lesson:**
-> 1. **Never skip the cold snapshot (`Step 0`)** and **never bake an untested policy into `ifs.bin`**; runtime `secpolpush` resets back to `policy id:0` on reboot.
+> 1. **Never skip the cold snapshot (`Step 0`)** and **never bake an untested policy into `ifs.bin`**; runtime `secpolpush` resets back to `policy id:0` on reboot. (If you take a fresh snapshot and restart with `mkqnximage --run`, re-check `ifconfig` on the VM console and update `TARGET_HOST` / `SCP_HOST` in Terminal 2 if the address changed.)
 > 2. **Keep your current SSH shell (or serial console) open AND test a second SSH login immediately after `secpolpush`:** QNX `sshd` uses privilege separation (`sshd-auth`) and opens channels for incoming logins. An existing SSH session can appear healthy while **new** SSH logins fail unless the policy preserves `default` privileges (`derive_type default privsep default;`, `allow_attach default /...;`, `allow_link default /...;` in [standin.pol](../secpol/standin.pol)).
 
 **Command (compile, push, verify `policy id:1` and second SSH login):**
