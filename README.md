@@ -1,262 +1,405 @@
 # Stand-In
 
-**Hardware-free record, replay, and deterministic fault injection for QNX 8.0 Resource Managers.**
+**Record a real QNX 8.0 driver, replay it with no hardware, inject faults, and get CI pass/fail.**
 
-> [!NOTE]
-> **Section 4.6(i) Verification Scope:** Functional verification results only; no measured performance metrics. All millisecond values in fault specs (`ms`, `recover_after_ms`) and CLI options (`--timeout-s`, `--timeout-ms`) are configured fault parameters or watchdog bounds, never measured timings.
+Stand-In sits in front of a QNX device driver (a Resource Manager under `/dev/...`),
+records every `open / read / write / devctl / close`, and later replays that recording
+as a virtual device. You can then inject failures (hang, delay, error, bad data, device
+disappearing) and check whether your application survives.
 
-> **Status (Feature Freeze):** Host core libraries and trace-aware fault synthesis pass ASan/UBSan + Python tests (`make test-host`). QNX 8.0 binaries cross-compiled via `qcc -Vgcc_ntox86_64` and verified end-to-end on QEMU x86_64 across M1 proxy parity, M6b/M6c `standin test` scenarios, M7b `tests/run_ci_suite.sh` (`25/25` passing checks), and M6d runtime `secpol` isolation (`policy id:1`).
+> **License note (QNX Non-Commercial License, Section 4.6(i)):** this project reports
+> functional results only. No performance measurements are published. Millisecond values
+> in fault files and CLI flags are configured parameters, never measured timings.
 
----
-
-## Target Environment & VM Access
-
-- **Target OS / Toolchain:** QNX SDP 8.0 (`qcc -Vgcc_ntox86_64 -Wall -Wextra -Werror -O2`)
-- **Target VM:** QEMU x86_64
-- **Host Compiler / Python:** `gcc -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined` and Python 3 (stdlib only)
-- **Booting the VM (requires `sudo` on first boot to configure `br0` networking):**
-
-```sh
-bash -c '. ~/qnx800/qnxsdp-env.sh && cd ~/qnx_target && mkqnximage --run=-h'
-```
-
-- **Documented VM access method:** Read the guest NIC address using `ifconfig` on the QEMU serial console, set `TARGET_HOST` and `SCP_HOST` on your host shell, and test with `ssh`:
-
-```sh
-TARGET_HOST="<vm-ip>"
-SCP_HOST="${TARGET_HOST}"
-ssh "root@${TARGET_HOST}" "uname -a"
-```
-
-- **Fallback (check your bridge name with `ip link` — it may differ from `br0`):**
-  - **IPv4 address (e.g., AutoIP):** add a direct host route:
-    ```sh
-    sudo ip route replace <ip>/32 dev <bridge>
-    ssh "root@${TARGET_HOST}" "uname -a"
-    ```
-  - **IPv6 link-local (`fe80::...`):** no route is needed — just append the `%<bridge>` scope suffix (and bracket `SCP_HOST` for `scp -O`).
-
-*(Note: `mkqnximage --getip` works on DHCP-backed setups, but can fail with `Failed to find address` on AutoIP or isolated bridge setups — so serial-console `ifconfig` is the primary method.)*
-
-- **Example (IPv6 link-local with `%<bridge>` scope, observed on QEMU using `br0`):**
-
-```sh
-TARGET_HOST="fe80::5054:ff:fea4:560%br0"
-SCP_HOST="[${TARGET_HOST}]"
-ssh "root@${TARGET_HOST}" "uname -a"
-```
+**Tested on:** Fedora 44 (Linux x86_64), QNX SDP 8.0, QEMU x86_64 VM. Other hosts are untested.
 
 ---
 
-## Verified Targets
+## How this README works: two terminals, one shell rule
 
-- **`sensor_real` (`/dev/sensor_real`, synthetic QNX character Resource Manager):**
-  - Verified via `standin_proxy` forwarding parity (`M1`: `/tmp/test_client /dev/sensor_real` output matched `/tmp/test_client /dev/sensor0`).
-  - Verified end-to-end via **`standin record`, `standin replay`, and `standin test`**:
-    - Single-session trace (`/tmp/demo_trace.bin` recorded with `demo_client --naive`) replayed against `demo_client --robust` and `demo_client --naive` under normal operation, `hang_read3.yaml`, `delay.yaml`, and `vanish_recover.yaml`.
-    - Multi-session trace (`tests/data/sensor_session.bin`) replayed against `test_client` under `errno_eio.yaml`, `corrupt_vanish.yaml`, and synthesized `synth_faults/01..04` via `tests/run_ci_suite.sh` (`25/25` passing checks).
-    - Confined target execution (`standin_t`, `standin_client_t`, `standin_denied_t`) verified under runtime `secpol` (`policy id:1`).
-- **`devc-ser8250` (`/dev/ser2` / `/dev/ser3`, QNX serial Resource Manager):**
-  - Verified via `standin_proxy` on `/dev/ser2` (`open`, `devctl`, `write`, `close`).
-  - Verified functionally via **`standin record` and `standin replay`** on spare unit `devc-ser8250 -u2 2f8,3` (whether created as `/dev/ser3` on clean boot or `/dev/ser2` after `slay devc-ser8250`, mounted at `/dev/ser_rec`): `stty < /dev/ser_rec` and `echo hello > /dev/ser_rec` replayed offline with identical `stty` output (`diff` exit `0`), `write` ok, and `0` mismatches (`devc_ser8250_stty_echo_replay` in `tests/run_ci_suite.sh`). **No `read()` operations or fault-injection rules were exercised on the serial driver.**
+You will use **two separate terminals** on your laptop:
+
+| Terminal / Label | Where you are | Shell |
+|---|---|---|
+| **[HOST]** (Terminal 1) | Your Linux laptop running the QNX QEMU VM | `bash` |
+| **[HOST]** (Terminal 2) | Your Linux laptop for building, deploying, and SSH | `bash` |
+| **[QNX]** (inside Terminal 2 after `ssh`) | Shell *inside* the QNX VM (prompt shows `#`) | `sh`/`ksh` |
+
+- **Switch to `bash` first on every `[HOST]` terminal** by typing `bash` and pressing **Enter** on its own line *before* pasting any commands below. (`qnxsdp-env.sh` fails in `zsh`, and pasting `bash` together with other lines opens an interactive subshell that pauses before running the remaining lines.)
+- **Do not paste `[QNX]` commands on your laptop**, or `[HOST]` commands inside the QNX VM. The QNX VM has no `make`, `python3`, or `bash` (its prompt shows `#`).
 
 ---
 
-## Build & Run Steps
+## Part 1. What you need
 
-### 1. Build on Linux Host
+- A Linux x86_64 machine with `git`, `make`, `gcc`, `python3`, `openssh-clients` (`ssh`/`scp`/`ssh-keygen`), `qemu-system-x86_64`, and `brctl` (`bridge-utils`)
+- **QNX SDP 8.0**, installed at `~/qnx800` (free non-commercial licence, about 11 GB; register at QNX Everywhere)
+- `sudo` rights (QEMU bridge networking setup for `br0` or `virbr0` prompts for `sudo`)
 
-Run in **`bash`** (not `zsh` — `qnxsdp-env.sh` requires `bash`) from the repository root (`cd ~/Downloads/qnx`):
+In Terminal 1, enter `bash` first (press Enter so your prompt becomes `bash-...$`), then check the QNX compiler works. **[HOST]**:
 
 ```sh
-bash
-cd ~/Downloads/qnx
 . ~/qnx800/qnxsdp-env.sh
-make host        # Host-portable core/ objects + build/host/standin_host (zero QNX headers)
-make test-host   # Section 4.6(i) report/source token check + ASan/UBSan C tests + Python generator tests
-make qnx         # Cross-compile build/qnx/{standin,sensor_real,standin_proxy,test_client,demo_client}
-make secpol      # Compile secpol/standin.pol -> build/qnx/standin_secpol.bin
+qcc -V 2>&1 | head
 ```
 
-### 2. Deploy Artifacts to QEMU x86_64
+If `qcc -V` lists compiler targets (including `gcc_ntox86_64`), you are ready.
 
-Use `make deploy` (handles both IPv4 and IPv6 link-local `QNX_IP` values, creates `/tmp/faults` and `/tmp/synth_faults`, and copies all QNX binaries, `tests/data/sensor_session.bin`, `tests/run_ci_suite.sh`, and `faults/*.yaml`):
+---
+
+## Part 2. Start the QNX virtual machine
+
+### 2a. One-time: build the VM image (skip if `~/qnx_target/output/ifs.bin` already exists)
+
+Ensure you have an SSH public key (`~/.ssh/id_ed25519.pub`), then build a QNX 8.0 `x86_64` QEMU image with `sshd` enabled and root key login configured. **[HOST]** (Terminal 1, in `bash`):
 
 ```sh
+[ -f ~/.ssh/id_ed25519.pub ] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
+. ~/qnx800/qnxsdp-env.sh
+mkdir -p ~/qnx_target && cd ~/qnx_target
+mkqnximage --type=qemu --arch=x86_64 --ssh-ident="$HOME/.ssh/id_ed25519.pub" --build
+```
+
+This initializes `~/qnx_target/local/` and builds `~/qnx_target/output/` (`ifs.bin`, `disk-qemu.vmdk`, and `sshd` preconfigured to allow `root` SSH login with your key).
+
+### 2b. Boot the VM
+
+In Terminal 1 (`bash`), start the VM with its interactive serial console. **[HOST]**:
+
+```sh
+. ~/qnx800/qnxsdp-env.sh
+cd ~/qnx_target
+mkqnximage --run
+```
+
+- It may prompt for your `sudo` password to configure host bridge networking (`br0`).
+- **Leave Terminal 1 open.** It is the VM's serial console (`Ctrl-A` then `x`, or closing the terminal, shuts the VM down).
+- Wait until you see `Startup complete` and the QNX login/version banner, then press **Enter** once to get the `#` prompt.
+
+*(Optional headless background mode: `mkqnximage --run=-h` detaches QEMU to the background, writes boot logs to `~/qnx_target/output/qemu.out`, and is stopped later via `mkqnximage --stop`. Because `--run=-h` has no interactive console in that terminal, use `mkqnximage --run` above if you want to run `ifconfig` directly.)*
+
+### 2c. Find the VM's address
+
+In Terminal 1 (at the VM's `#` prompt after `Startup complete`), run **[QNX console]**:
+
+```sh
+ifconfig
+```
+
+Look under `vtnet0` and note one address:
+- An IPv4 address on the `inet` line (for example `169.254.100.82`, or a DHCP address if your bridge runs `dnsmasq`), **or**
+- An IPv6 link-local address on the `inet6` line starting with `fe80::` (ignore the `%vtnet0` suffix; from your laptop you replace it with your host bridge name such as `%br0`).
+
+> `mkqnximage --getip` often hangs or prints `Failed to find address` when the VM uses IPv4 AutoIP (`169.254.x.x`) instead of DHCP. Reading `ifconfig` on the console always works.
+
+### 2d. Connect from a second terminal
+
+Open a **second** terminal on your laptop, type `bash` and press **Enter** first, then set `TARGET_HOST` and `SCP_HOST` using the address from step 2c and check the host bridge name (`ip link`). **[HOST]** (Terminal 2, in `bash`):
+
+```sh
+ip link | grep -E 'br0|virbr0'    # check your host bridge name (usually br0 or virbr0)
+
+# Pick ONE block below and replace with your own address from step 2c:
+
+# Option A: IPv6 link-local address (recommended; works with no extra route):
+TARGET_HOST="fe80::5054:ff:fea4:560%br0"   # use your <fe80::...>%<bridge>
+SCP_HOST="[${TARGET_HOST}]"                # scp requires brackets around IPv6
+
+# Option B: IPv4 address:
+# TARGET_HOST="169.254.100.82"             # replace with your vtnet0 inet address
+# SCP_HOST="${TARGET_HOST}"
+
+ssh "root@${TARGET_HOST}" "uname -a"
+```
+
+If it prints `QNX noname 8.0.0 ... x86pc x86_64` (accept the host key prompt with `yes` on first connect), SSH is working. If it hangs or fails:
+- **IPv4 address unreachable (`169.254.x.x`):** add a direct host route using your bridge from `ip link`:
+  ```sh
+  sudo ip route replace 169.254.100.82/32 dev br0   # match your IP and bridge
+  ssh "root@${TARGET_HOST}" "uname -a"
+  ```
+- **IPv6 link-local unreachable:** no route is needed — verify the `%<bridge>` suffix matches `ip link` on your laptop (for example `%br0` or `%virbr0`) and do not include `%vtnet0`.
+- **Connection refused / timeout:** verify Terminal 1 is still open and finished booting (`Startup complete`).
+
+Keep Terminal 2 open in `bash` so `TARGET_HOST` and `SCP_HOST` stay set for all steps below.
+
+---
+
+## Part 3. Build and deploy
+
+### 3a. Clone and build
+
+In Terminal 2 (**[HOST]**, already in `bash`):
+
+```sh
+git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
+cd standin-qnx
+. ~/qnx800/qnxsdp-env.sh
+make host          # builds host-portable core/ objects + build/host/standin_host
+make test-host     # Section 4.6(i) token check + ASan/UBSan C tests + Python tests
+make qnx           # cross-compiles build/qnx/{standin,sensor_real,standin_proxy,test_client,demo_client}
+make secpol        # compiles optional secpol/standin.pol -> build/qnx/standin_secpol.bin
+```
+
+### 3b. Generate extra fault files and copy everything to the VM
+
+In Terminal 2 (**[HOST]**, still inside `standin-qnx` in `bash`):
+
+```sh
+./build/host/standin_host dump --trace tests/data/sensor_session.bin --json > /tmp/session.jsonl
+python3 tools/ai_fault_gen.py --input /tmp/session.jsonl \
+  --trace tests/data/sensor_session.bin --out-dir /tmp/synth_faults
+
 make deploy QNX_IP="${TARGET_HOST}"
+scp -O /tmp/synth_faults/*.yaml "root@${SCP_HOST}:/tmp/synth_faults/"
 ```
 
-*(Note: `make deploy` does not generate `synth_faults/*.yaml` — run Step 6 below before executing `tests/run_ci_suite.sh`.)*
+`make deploy` handles both IPv4 and IPv6 `QNX_IP` values, creates `/tmp/faults` and `/tmp/synth_faults` on the VM, and copies the QNX binaries, `tests/data/sensor_session.bin`, `tests/run_ci_suite.sh`, and `faults/*.yaml` into `/tmp/`. It does **not** copy the generated `/tmp/synth_faults/*.yaml` files, which is why the `scp` line after it is required before running `tests/run_ci_suite.sh`.
 
-### 3. M1 Risk Gate Parity Check (Run on QNX Target via SSH)
+### 3c. Open a shell inside the VM
 
-Verify transparent forwarding through `standin_proxy` matches direct access to `sensor_real` (run inside `ssh "root@${TARGET_HOST}"`, not on the Linux host):
+In Terminal 2 (**[HOST]**):
 
 ```sh
-/tmp/sensor_real &
-/tmp/standin_proxy --target /dev/sensor_real --mount /dev/sensor0 &
-/tmp/test_client /dev/sensor_real > /tmp/direct.out
-/tmp/test_client /dev/sensor0     > /tmp/proxy.out
-diff /tmp/direct.out /tmp/proxy.out
-slay -f standin_proxy; slay -f sensor_real
+ssh "root@${TARGET_HOST}"
 ```
 
-### 4. Record, Dump & Single-Session Demo Run (Run on QNX Target via SSH)
+Your prompt changes to `#`. **Everything marked `[QNX]` in Part 4 is typed inside this SSH session.**
 
-Record a deterministic single-session trace (`demo_client --naive` through `standin record` backed by `sensor_real`) inside `ssh "root@${TARGET_HOST}"`:
+---
+
+## Part 4. Try it (about ten minutes)
+
+### Step 1. Run the fake sensor driver and a client directly
+
+**[QNX]**
 
 ```sh
 slay -f standin; slay -f sensor_real; slay -f demo_client
 /tmp/sensor_real &
 sleep 1
-/tmp/standin record --target /dev/sensor_real --mount /dev/sensor_rec --out /tmp/demo_trace.bin -v > /tmp/demo_rec.log 2>&1 &
+/tmp/demo_client --naive /dev/sensor_real
+```
+
+You should see six sensor samples (`seq=0` through `seq=5`) and `status=PASS`. `sensor_real` is a simulated sensor driver that comes with this project.
+
+### Step 2. Record it
+
+**[QNX]**
+
+```sh
+/tmp/standin record --target /dev/sensor_real --mount /dev/sensor_rec --out /tmp/demo_trace.bin &
 sleep 1
-/tmp/demo_client --naive /dev/sensor_rec > /tmp/demo_rec_client.out
+/tmp/demo_client --naive /dev/sensor_rec > /tmp/rec_client.out
 slay standin; sleep 1; slay -f standin
-slay -f sensor_real
 /tmp/standin dump --trace /tmp/demo_trace.bin
 ```
 
-### 5. Automated Test Runner: `standin test` (Target)
+`standin record` stands in front of the driver at `/dev/sensor_rec`, forwards every call to
+`/dev/sensor_real`, and saves them to `/tmp/demo_trace.bin`. `dump` prints the recorded
+requests (`OPEN`, six `READ`s, `CLOSE`). *(Always send plain `slay standin` before `slay -f standin` so `standin record` flushes the final trace header.)*
 
-- **Handler constraint:** `standin replay` and `standin record` use **no blocking calls in I/O handlers** (`delay` and `hang` park requests on a mutex-guarded pending queue and return `_RESMGR_NOREPLY` immediately, completing later via `SIGEV_PULSE` timers or `io_unblock`).
-- **Binary resolution:** `standin test` finds the `standin` binary via `--standin-bin <path>`, otherwise `/proc/self/exefile` (QNX) / `/proc/self/exe`, with fallback to `argv[0]` / `PATH`.
-- **Exit codes:**
-  - `0`: Scenario `PASS` (`expect:` satisfied, `mismatches <= max_mismatches`, zero parked `rcvid`s remaining at replay shutdown).
-  - `1`: Scenario `FAIL` (writes HTML/JSON reports displaying the failure reason prominently on the banner).
-  - `2`: Harness error (bad CLI args, trace/YAML parse error, mount collision, replay startup failure, or report write failure; **exit `2` writes no report**).
+### Step 3. Kill the driver and replay with no hardware
+
+**[QNX]**
 
 ```sh
-# Robust client survives hang on READ 3 via TimerTimeout -> PASS (exit 0)
-/tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/hang_read3.yaml \
-  --cmd "/tmp/demo_client --robust /dev/sensor0" \
-  --eof=error --report /tmp/pass.html --json /tmp/pass.json --timeout-s 5
+slay -f sensor_real
+ls /dev/sensor_real            # should say: No such file or directory
+/tmp/standin replay --trace /tmp/demo_trace.bin --mount /dev/sensor0 --eof=error -v > /tmp/replay.log 2>&1 &
+sleep 1
+/tmp/demo_client --naive /dev/sensor0 > /tmp/replay_client.out
+slay standin; sleep 1; slay -f standin
+diff /tmp/rec_client.out /tmp/replay_client.out && echo IDENTICAL
+```
 
-# Naive client blocks on hung READ 3 until watchdog fires -> FAIL (exit 1)
+`IDENTICAL` means the client got the exact same data from the replay as from the real driver,
+with the driver gone.
+
+### Step 4. Inject a hang and watch a bad client fail
+
+`faults/hang_read3.yaml` makes the third read never answer. `standin test` runs your
+client against the replay and reports PASS or FAIL.
+
+**[QNX]** A client that waits forever fails (exit code `1`):
+
+```sh
 /tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/hang_read3.yaml \
   --cmd "/tmp/demo_client --naive /dev/sensor0" \
   --eof=error --report /tmp/fail.html --json /tmp/fail.json --timeout-s 2
+echo "exit code: $?"
 ```
 
-### 6. Host Trace-Aware Fault Synthesis (`tools/ai_fault_gen.py`)
-
-Default mode runs deterministic **trace-aware fault synthesis** (stdlib Python, no LLM calls) and validates every generated file with `--check-faults` before accepting it:
+**[QNX]** A client with a timeout and retry passes (exit code `0`):
 
 ```sh
-./build/host/standin_host dump --trace tests/data/sensor_session.bin --json > /tmp/session.jsonl
-python3 tools/ai_fault_gen.py \
-  --input /tmp/session.jsonl \
-  --trace tests/data/sensor_session.bin \
-  --out-dir /tmp/synth_faults
-scp -O /tmp/synth_faults/*.yaml "root@${SCP_HOST}:/tmp/synth_faults/"
+/tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/hang_read3.yaml \
+  --cmd "/tmp/demo_client --robust /dev/sensor0" \
+  --eof=error --report /tmp/pass.html --json /tmp/pass.json --timeout-s 5
+echo "exit code: $?"
 ```
 
-Optional `--llm` mode (labeled `"AI (--llm)"`) invokes an external HTTP endpoint (`--llm-url` or `STANDIN_LLM_URL`); default mode is purely rule-based trace analysis.
+Exit codes: **0** = PASS, **1** = FAIL (reason shown on the report banner),
+**2** = harness error (bad arguments, bad YAML, and so on; no report is written).
 
-### 7. Full Target CI Suite (`tests/run_ci_suite.sh`)
+### Step 5. Look at the HTML reports
 
-Ensure both Step 2 (`make deploy`) and Step 6 (`tools/ai_fault_gen.py` + `scp` to `/tmp/synth_faults/`) have been run, then execute the suite on the target:
+Leave the VM SSH session (type `exit` so you are back in Terminal 2's `[HOST]` `bash` prompt), then copy the reports to `/tmp/` on your laptop and open them. **[HOST]**:
+
+```sh
+scp -O "root@${SCP_HOST}:/tmp/pass.html" "root@${SCP_HOST}:/tmp/fail.html" /tmp/
+xdg-open /tmp/pass.html
+xdg-open /tmp/fail.html
+```
+
+You get a PASS/FAIL banner, a timeline of requests, and fault badges. *(Copying to `/tmp/` keeps your `standin-qnx` git tree clean.)*
+
+---
+
+## Part 5. Run the full automated test suite
+
+Make sure Part 3b (`make deploy` and copying `/tmp/synth_faults/*.yaml`) was run, then execute the target CI suite from Terminal 2. **[HOST]**:
 
 ```sh
 ssh "root@${TARGET_HOST}" "sh /tmp/run_ci_suite.sh"
 ```
 
-Expected summary line: `=== CI SUMMARY: passed=25 failed=0 reports=/tmp/ci_reports ===`.
+It runs every scenario (hang, delay, errno, corrupt, vanish, bad YAML, stock `devc-ser8250` serial driver record/replay, plus `--check-faults` on every YAML file) and checks `pidin` after every case so no leftover process, stale mount, or unexpected `REPLY`-blocked thread remains.
+Expected final summary line:
 
-`tests/run_ci_suite.sh` cleans processes with `slay -f`, checks `pidin` after every case for leftover binaries, stale mounts, or unexpected `REPLY`-blocked threads, validates every checked-in `faults/*.yaml` and synthesized YAML via `--check-faults`, and runs all `standin test` scenarios.
-
-### 8. Runtime Security Policy Isolation (`secpol`, Optional)
-
-[standin.pol](secpol/standin.pol) defines least-privilege QNX security types applied **strictly at runtime** (never baked into the boot IFS, lasting until reboot):
-
-```sh
-scp -O build/qnx/standin_secpol.bin "$QNX_TARGET/x86_64/bin/secpolpush" \
-  "root@${SCP_HOST}:/tmp/"
-
-# On QNX target:
-ln -sPf /tmp/standin_secpol.bin /proc/boot/secpol.bin
-/tmp/secpolpush /tmp/standin_secpol.bin
-secpol -Q   # prints policy id:1
-
-# Confined run example:
-on -T standin_t /tmp/standin test \
-  --trace /tmp/demo_trace.bin --faults /tmp/faults/hang_read3.yaml \
-  --cmd "/tmp/demo_client --robust /dev/sensor0" \
-  --eof=error --report /tmp/secpol_pass.html --timeout-s 5
+```text
+=== CI SUMMARY: passed=25 failed=0 reports=/tmp/ci_reports ===
 ```
 
+Some scenarios are *expected to make the client fail* (for example an injected `EIO`).
+The suite asserts the expected outcome for each scenario.
+
 ---
 
-## QNX API Map
+## Part 6. Optional: runtime security policy (`secpol`)
 
-| QNX 8.0 API | File | Function(s) |
+> **Take a VM snapshot first** and keep a second SSH session open. A wrong policy can lock
+> you out of SSH. Rebooting the VM clears the runtime policy (it is never baked into the image).
+
+Take a cold snapshot in Terminal 2 (**[HOST]**, stopping the VM cleanly first — remember to re-check `ifconfig` in Terminal 1 after rebooting if your address changes):
+
+```sh
+(
+  . ~/qnx800/qnxsdp-env.sh
+  cd ~/qnx_target
+  mkqnximage --stop
+  cp -a output "output_snapshot_$(date +%Y%m%d_%H%M)"
+)
+```
+
+Restart the VM in Terminal 1 (`cd ~/qnx_target && mkqnximage --run`), then push `standin_secpol.bin` and `secpolpush` from Terminal 2 (**[HOST]**):
+
+```sh
+scp -O build/qnx/standin_secpol.bin "$QNX_TARGET/x86_64/bin/secpolpush" "root@${SCP_HOST}:/tmp/"
+ssh "root@${TARGET_HOST}"
+```
+
+Activate the policy and run a confined `standin test` inside the VM (**[QNX]**):
+
+```sh
+ln -sPf /tmp/standin_secpol.bin /proc/boot/secpol.bin
+/tmp/secpolpush /tmp/standin_secpol.bin
+secpol -Q          # prints: policy id:1
+on -T standin_t /tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/hang_read3.yaml \
+  --cmd "/tmp/demo_client --robust /dev/sensor0" --eof=error --report /tmp/secpol_pass.html --timeout-s 5
+```
+
+Verified: `standin_t` may attach `/dev/sensor0` but not `/dev/forbidden0`
+(`Permission denied`); a client in `standin_denied_t` gets `EPERM`. Only processes started
+with `on -T <type>` are confined; everything else stays permissive. Protection of the
+backend driver path during `standin record` was **not** verified.
+
+---
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `This script can be sourced only from bash` / `make: ...` errors | Type `bash` + Enter first on your `[HOST]` terminal, then `cd` into `standin-qnx` and source `qnxsdp-env.sh` |
+| Terminal sits at `bash-5.3$` after pasting a block | You pasted `bash` together with other commands; press Enter or paste the remaining lines into `bash-5.3$` |
+| `slay: command not found` or `/tmp/sensor_real: No such file` | You typed a `[QNX]` command on your laptop; run `ssh "root@${TARGET_HOST}"` first |
+| `Usage: make deploy QNX_IP=<target-ip>` | `TARGET_HOST` is empty in your current shell; re-run step 2d |
+| `ssh` hangs or `No route to host` | Re-check `ifconfig` (2c) and `ip link` bridge name (2d); for IPv4 AutoIP run `sudo ip route replace <ip>/32 dev <bridge>`; verify Terminal 1 is still running |
+| `Permission denied (publickey)` on `ssh root@...` | Rebuild the VM image with `--ssh-ident="$HOME/.ssh/id_ed25519.pub"` (step 2a), or enter password `root` if prompted |
+| `/dev/sensor0: No such file or directory` | `standin replay` / `record` is not running; check `pidin \| grep standin` |
+| Stale processes confuse results | `slay -f standin; slay -f sensor_real; slay -f demo_client` inside `[QNX]` |
+| Suite fails on `synth_*` or count is not 25 | Run the `ai_fault_gen.py` + `scp` of `/tmp/synth_faults/*.yaml` in step 3b |
+| Security policy locked you out | Reboot the VM (the runtime policy is cleared on reboot) |
+
+---
+
+## Reference
+
+### Commands
+
+| Command | Purpose |
+|---|---|
+| `standin record --target T --mount M --out trace.bin` | Proxy and record |
+| `standin replay --trace trace.bin --mount M [--faults f.yaml]` | Virtual device, with optional faults |
+| `standin test --trace T --faults F --cmd "<client>" --report out.html [--json out.json] [--timeout-s N]` | Run a client and judge it |
+| `standin dump --trace trace.bin [--json]` | Print a trace |
+
+Replay flags: `--eof=wrap|zero|error`, `--match=relaxed|strict`, `--extra-opens=reuse|enodev`,
+`--on-mismatch=enosys|einval`, `--check-faults`, `-v`.
+
+### Fault types (YAML)
+
+`delay`, `hang`, `errno`, `corrupt` (flip/zero/overwrite/stale/truncate), `vanish`
+(optionally `recover_after_ms`). See `faults/` for ready-made files.
+
+### Verified targets
+
+- **`sensor_real`** (simulated sensor): proxy parity, record, replay, `standin test`, all five fault types (on `READ`), and `25/25` target CI checks in `tests/run_ci_suite.sh`.
+- **`devc-ser8250`** (stock QNX serial driver, spare unit on `/dev/ser2` or `/dev/ser3`): proxy forwarding, and record then replay of `stty` and a `write`, with identical `stty` output and no mismatches (`devc_ser8250_stty_echo_replay`). No `read()` and no fault injection were run on serial.
+
+### QNX API map
+
+| QNX API | File | Functions |
 |---|---|---|
-| `resmgr_attach` / `resmgr_detach` | `qnx/replay.c` | `standin_replay_main()`, `replay_trigger_vanish()`, `replay_vanish_recover_pulse()` |
-| `resmgr_attach` / `resmgr_detach` | `qnx/record.c` | `standin_record_main()` |
-| `resmgr_attach` / `resmgr_detach` | `qnx/sensor_real.c`, `qnx/standin_proxy.c` | Forwarding & reference Resource Manager setup/teardown |
-| `iofunc_func_init`, `iofunc_mount_init`, `iofunc_attr_init` | `qnx/replay.c`, `qnx/record.c` | `standin_replay_main()`, `standin_record_main()` |
-| `iofunc_open_default` | `qnx/replay.c`, `qnx/record.c` | `replay_io_open()`, `record_io_open()` |
-| `iofunc_close_ocb_default` | `qnx/replay.c`, `qnx/record.c` | `replay_io_close_ocb()`, `record_io_close_ocb()` |
-| `iofunc_read_verify` | `qnx/replay.c`, `qnx/record.c`, `qnx/sensor_real.c` | `replay_io_read()`, `record_io_read()`, `sensor_io_read()` |
-| `iofunc_write_verify` | `qnx/replay.c`, `qnx/record.c`, `qnx/sensor_real.c` | `replay_io_write()`, `record_io_write()`, `sensor_io_write()` |
-| `iofunc_attr_lock` / `iofunc_attr_unlock` | `qnx/record.c` | `record_io_read()`, `record_io_write()` |
-| `iofunc_devctl_default` | `qnx/replay.c`, `qnx/record.c` | `replay_io_devctl()`, `record_io_devctl()` |
-| `iofunc_unblock_default` | `qnx/replay.c` | `replay_io_unblock()` |
-| `dispatch_create`, `dispatch_context_alloc`, `dispatch_block`, `dispatch_handler`, `dispatch_destroy` | `qnx/replay.c`, `qnx/record.c` | `standin_replay_main()`, `standin_record_main()` (`thread_pool_create`/`thread_pool_start` in `record.c`) |
-| `MsgReply` / `MsgReplyv` / `MsgError` | `qnx/pending.c` | `pending_handle_pulse()` (`MsgReply`/`MsgReplyv`), `pending_handle_unblock()` (`MsgError` `EINTR`), `pending_drain_shutdown()` (`MsgError` `ENODEV`) |
-| `SIGEV_PULSE` timers (`SIGEV_PULSE_PTR_INIT`, `timer_create(CLOCK_MONOTONIC, ...)`, `timer_settime`, `timer_delete`) | `qnx/pending.c`, `qnx/replay.c` | `pending_arm_delay_iov()`, `pending_handle_pulse()`, `pending_handle_unblock()`, `pending_drain_shutdown()`, `replay_trigger_vanish()`, `replay_vanish_recover_pulse()` |
-| `pulse_attach`, `message_connect`, `pulse_detach`, `ConnectDetach` | `qnx/replay.c` | `standin_replay_main()` (delay completion & vanish-recovery pulses) |
-| `io_unblock` (`io_funcs.unblock` callback) | `qnx/replay.c`, `qnx/pending.c` | `replay_io_unblock()` -> `pending_handle_unblock()` |
-| `TimerTimeout` (`SIGEV_UNBLOCK_INIT` + `TimerTimeout(CLOCK_MONOTONIC, ...)`) | `qnx/demo_client.c`, `qnx/test_client.c`, `qnx/record.c`, `qnx/standin_proxy.c` | `run_robust()` (`qnx/demo_client.c`), `timed_read()` (`qnx/test_client.c`), `arm_backend_timeout()` / `disarm_backend_timeout()` (`qnx/record.c`) |
-| `secpol` (`secpolcompile`, `secpolpush`, `secpol -Q`, `on -T`) | `secpol/standin.pol`, `Makefile` | Compiled by `make secpol`; pushed at runtime and activated per-process via `on -T` (`standin_t`, `standin_client_t`, `standin_denied_t`) |
+| `resmgr_attach` / `resmgr_detach` | `qnx/replay.c`, `qnx/record.c`, `qnx/sensor_real.c`, `qnx/standin_proxy.c` | `standin_replay_main()`, `replay_trigger_vanish()`, `replay_vanish_recover_pulse()`, `standin_record_main()` |
+| `iofunc_*` defaults and verify calls | `qnx/replay.c`, `qnx/record.c` | `replay_io_open/close_ocb/read/write/devctl()`, `record_io_*()` |
+| `MsgReply` / `MsgReplyv` / `MsgError` | `qnx/pending.c` | `pending_handle_pulse()`, `pending_handle_unblock()` (`EINTR`), `pending_drain_shutdown()` (`ENODEV`) |
+| `SIGEV_PULSE` timers | `qnx/pending.c`, `qnx/replay.c` | `pending_arm_delay_iov()`, `pending_handle_pulse()` |
+| `pulse_attach`, `message_connect` | `qnx/replay.c` | `standin_replay_main()` |
+| `io_unblock` | `qnx/replay.c`, `qnx/pending.c` | `replay_io_unblock()` -> `pending_handle_unblock()` |
+| `TimerTimeout` | `qnx/demo_client.c`, `qnx/test_client.c`, `qnx/record.c` | `run_robust()`, `timed_read()`, `arm_backend_timeout()` |
+| `secpol` | `secpol/standin.pol` | built by `make secpol`, applied with `secpolpush` and `on -T` |
 
----
+Design rule: I/O handlers never block. `delay` and `hang` park the request and return
+`_RESMGR_NOREPLY`; the reply comes later from a timer pulse or from `io_unblock`.
 
-## Scope & Limitations
+### Scope and limitations
 
-### Out of Scope
+**Out of scope:** `mmap`, `select`/`ionotify`, block drivers, `io-sock`, `devctl()` structs with embedded pointers.
 
-- `mmap`
-- `select` / `ionotify`
-- Block drivers
-- `io-sock`
-- `devctl()` structs with embedded pointers (`qnx/record.c` cannot marshal pointer targets across process boundaries and returns `EINVAL` on oversized/truncated payloads)
+**Known limitations**
 
-### Known Limitations
+- Faults on `OPEN`: only `errno` is applied (no target test). `delay`, `hang`, `corrupt`, `vanish` are not applied on `OPEN`.
+- `DEVCTL`: `errno` is target-verified; `hang`, `vanish`, `corrupt`, `delay` are implemented but target-verified on `READ` only. `WRITE`: `errno`, `hang`, `vanish`, `delay` implemented, target-verified on `READ` only; `corrupt` is not implemented on `WRITE`.
+- No interrupt simulation; replay works at the Resource Manager message layer.
+- Transfers are capped at 64 KiB; non-default `xtype` reads/writes return `ENOSYS`.
+- `standin replay` is single-threaded; `standin record` uses a thread pool.
+- Replay follows the recorded per-session call order; it does not generalize across reordered calls.
+- Requests rejected by `iofunc_read_verify` / `iofunc_write_verify` are not recorded.
+- `--eof=error` returns `ENODATA` after the recorded reads run out.
+- `corrupt` detection depends on the client; the bundled clients check return codes and sizes, not payload contents.
+- `tools/ai_fault_gen.py` default mode is deterministic **trace-aware fault synthesis**, not AI. The `--llm` path was not exercised.
+- Some suite scenarios deliberately expect the client to fail; the suite asserts the expected outcome per scenario.
 
-- **Fault action coverage & target verification ([replay.c](qnx/replay.c)):**
-  - **`OPEN` (`replay_io_open()`):** **`errno`: implemented** (`replay_io_open()` calls `fault_glue_eval()` before `matcher_bind_open()` and returns `_RESMGR_ERRNO(fdec.err_value)` when `fdec.action == FAULT_ACT_ERRNO`, without consuming a trace session; no `OPEN` fault target test exists); **`delay`, `hang`, `corrupt`, and `vanish`: not applied on `OPEN`** (`replay_io_open()` only branches on `FAULT_ACT_ERRNO` and falls through to normal open for other actions).
-  - **`READ` (`replay_io_read()`):** `errno`, `hang`, `vanish`, `corrupt`, and `delay` are **implemented and target-verified on `READ`**.
-  - **`DEVCTL` (`replay_io_devctl()`):** `errno` is **implemented and target-verified** (`faults/errno_eio.yaml` injects `EIO` on `DEVCTL` in `tests/run_ci_suite.sh`); `hang`, `vanish`, `corrupt` (gated on `out_bytes > 0`), and `delay` are **implemented; target-verified on READ only** (no `DEVCTL` target fault test exists for those actions).
-  - **`WRITE` (`replay_io_write()`):** `errno`, `hang`, `vanish`, and `delay` are **implemented; target-verified on READ only** (no `WRITE` target fault test exists; `corrupt` is not implemented on `WRITE`).
-- **Execution & payload boundaries:**
-  - No hardware interrupt/ISR simulation (replay operates strictly at the Resource Manager message layer).
-  - Per-request transfers are capped at `64 KiB` (`TRACE_MAX_PAYLOAD` / `RECORD_MAX_IO` / `REPLAY_MAX_IO`): `read`/`write` beyond `64 KiB` produce a short transfer, and `devctl()` above `64 KiB` returns `EINVAL` in `qnx/record.c`.
-  - Non-`_IO_XTYPE_NONE` extended `read`/`write` xtypes return `ENOSYS` in `qnx/record.c`.
-  - `standin replay` uses a single dispatch loop (unlike `standin record`, which uses a `thread_pool`).
-  - Session matching follows the recorded per-OCB operation sequence without automatic generalization across arbitrarily reordered client call sequences.
-- **Verify failures not recorded:** In `qnx/record.c` (`record_io_read()` and `record_io_write()`), if `iofunc_read_verify()` or `iofunc_write_verify()` returns non-`EOK`, the handler returns `_RESMGR_ERRNO(status)` without calling `record_append_trace()`. Standard devctls handled by `iofunc_devctl_default()` (other than `DCMD_ALL_SETFLAGS`) also return directly without recording.
-- **`ENODATA` at EOF (`--eof=error`):** Once all recorded `READ` records for the matched OCB session are consumed, `matcher_match_read()` in `core/matcher.c` returns `MATCH_MISMATCH_READ_EOF` with `ENODATA` when `--eof=error` is enabled.
-- **Observed target errnos (verified on QEMU x86_64):**
-  - `EINTR` (`4`): Client `TimerTimeout(_NTO_TIMEOUT_REPLY)` on a hung `read()` triggers `replay_io_unblock()` -> `pending_handle_unblock()` -> `MsgError(..., EINTR)`.
-  - `ENODEV` (`19`): The I/O request whose rule triggers `VANISH` receives `ENODEV` (and parked requests drained on vanish/shutdown receive `ENODEV`).
-  - `EBADF` (`9`): Already-open file descriptors receive `EBADF` on subsequent `read()` (`errno=9`) and `devctl()` (return value `9`) after `resmgr_detach(_RESMGR_DETACH_ALL | _RESMGR_DETACH_CLOSE)`.
-  - `ENOENT` (`2`): Fresh `open()` calls while vanished fail with `ENOENT` until the recovery timer re-attaches the mount.
-- **`secpol` verification scope (QNX 8.0 runtime `policy id:1`):**
-  - **Verified on target:** `standin_t` attach restriction (`on -T standin_t /tmp/standin replay --mount /dev/forbidden0 ...` failed with `resmgr_attach: Permission denied`, whereas `/dev/sensor0` succeeded); denied client IPC (`on -T standin_denied_t /tmp/demo_client --naive /dev/sensor0` failed with `errno=1` `EPERM`, while `on -T standin_client_t` passed); confined `standin test` (`on -T standin_t /tmp/standin test ...` exited `0`, `verdict=PASS`, `mismatches=0`, `unblocks=1`).
-  - **Scope limitations:** Only processes explicitly launched with `on -T <type>` are confined. The `default` type remains permissive (`allow_attach default /...;`, `allow_link default /...;`, `derive_type default privsep default;`) so SSH, `sensor_real`, and root shells remain functional. Backend `--target` driver path confinement during `standin record` was **not verified**.
-- **`corrupt` detection depends on the client:** `corrupt` rules deterministically flip/zero/set response bytes as configured, but `demo_client` and `test_client` only validate return codes, `errno`, and transfer sizes (not payload contents/checksums). Accordingly, `synth_faults/02_bitflip_nonzero.yaml` pairs with `test_client` using `expect: client_exit: 0`.
-- **Expected-failure scenarios in `tests/run_ci_suite.sh`:**
-  - `hang_naive_watchdog`: `standin test` expects exit `1` (`FAIL` verdict via watchdog termination when `demo_client --naive` blocks past `--timeout-s 2` on `hang_read3.yaml`).
-  - `errno_eio`, `corrupt_vanish_test_client`, and `synth_03_eagain_burst`: set `expect: client_exit: nonzero` for `test_client` because injected faults (`EIO`, `VANISH`/`ENODEV`, `EAGAIN`) are expected to fail the client, yielding `standin test` verdict `PASS` (`0`).
-  - `bad_yaml_harness_err`: intentionally malformed YAML expecting `standin test` exit `2` (and verifying no report is written).
-- **`tools/ai_fault_gen.py` synthesis mode:** Default synthesis is deterministic, rule-based **"trace-aware fault synthesis"** (not AI), checked via `--check-faults` before saving. The `"AI (--llm)"` path runs only when `--llm` is passed with `--llm-url` or `STANDIN_LLM_URL`, and was not exercised against an external LLM endpoint during target verification.
+**Observed errnos on QNX 8.0 (QEMU):** `EINTR` (4) after `TimerTimeout` on a hung read; `ENODEV` (19) for the request that triggers `vanish`; `EBADF` (9) on already-open fds after `vanish`; `ENOENT` (2) on a fresh `open()` while vanished.
 
----
+### Prior art
 
-## Prior Art
+- **`umockdev` (Linux):** record/replay of `ioctl`/`sysfs` using `LD_PRELOAD`; Linux-only, not QNX message passing.
+- **`QSplintNX`:** interposes on live QNX drivers to filter malicious calls; Stand-In records benign behaviour and replaces the device.
+- **Commercial vECU/SIL tools:** target AUTOSAR stacks, not generic POSIX/QNX Resource Managers.
+- **QEMU / Renode:** need hand-written hardware models; Stand-In works from recorded traffic.
 
-- **Linux `umockdev`:** Record/replay for Linux `ioctl`/`sysfs`/`udev` hardware via `LD_PRELOAD` and Linux-specific virtual devices; does not target QNX's microkernel message-passing Resource Manager (`iofunc` / `devctl` / `resmgr_attach` / `io_unblock`) architecture.
-- **`QSplintNX`:** QNX Resource Manager interposition focused on runtime security filtering/mediation in front of live drivers; Stand-In captures stateful trace sessions and stands in offline as a deterministic fault-injecting virtual Resource Manager with replay matching and CI reporting.
-- **Commercial vECU / SIL platforms:** Focused on AUTOSAR / OEM-specific virtual ECU stacks rather than standalone POSIX/QNX Resource Manager traces.
-- **QEMU / Renode peripheral emulation:** Full-machine virtual hardware emulators requiring hand-written register/MMIO device models; Stand-In virtualizes devices directly at the QNX Resource Manager I/O contract layer from recorded traffic.
+### License
+
+MIT. See [LICENSE](LICENSE).
