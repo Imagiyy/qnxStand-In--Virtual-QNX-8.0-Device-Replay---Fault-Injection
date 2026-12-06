@@ -11,7 +11,9 @@ disappearing) and check whether your application survives.
 > functional results only. No performance measurements are published. Millisecond values
 > in fault files and CLI flags are configured parameters, never measured timings.
 
-**Tested on:** Fedora 44 (Linux x86_64), QNX SDP 8.0, QEMU x86_64 VM. Other hosts are untested.
+**Tested on:**
+- **Linux host:** Fedora 44 (`x86_64`), QNX SDP 8.0, QEMU `x86_64` VM (full suite: host tests + QNX target CI)
+- **Windows host:** Windows 10/11 (`x86_64`), QNX SDP 8.0 (`cmd.exe`) — `make qnx` and `make secpol` cross-compilation verified; host ASan/UBSan tests (`make host`, `make test-host`) require Linux or WSL2
 
 ---
 
@@ -21,26 +23,40 @@ You will use **two separate terminals** on your laptop (**Terminal 1 = VM consol
 
 | Terminal / Label | Where you are | Shell |
 |---|---|---|
-| **[HOST]** (Terminal 1) | Your Linux laptop running the QNX QEMU VM | `bash` |
-| **[HOST]** (Terminal 2) | Your Linux laptop for building, deploying, and SSH | `bash` |
+| **[HOST]** (Terminal 1) | Your laptop running the QNX QEMU VM | `bash` (Linux) / `cmd.exe` (Windows) |
+| **[HOST]** (Terminal 2) | Your laptop for building, deploying, and SSH | `bash` (Linux) / `cmd.exe` (Windows) |
 | **[QNX]** (inside Terminal 2 after `ssh`) | Shell *inside* the QNX VM (prompt shows `#`) | `sh`/`ksh` |
 
-- **Switch to `bash` first on every `[HOST]` terminal** by typing `bash` and pressing **Enter** on its own line *before* pasting any commands below. (`qnxsdp-env.sh` fails in `zsh`, and pasting `bash` together with other lines opens an interactive subshell that pauses before running the remaining lines.)
+- **Linux (`[HOST]`):** Switch to `bash` first on every terminal by typing `bash` and pressing **Enter** on its own line *before* pasting any commands below (`qnxsdp-env.sh` fails in `zsh`).
+- **Windows (`[HOST]`):** Use **Command Prompt (`cmd.exe`)**, not PowerShell (`qnxsdp-env.bat` sets session variables in `cmd.exe` only).
 - **Do not paste `[QNX]` commands on your laptop**, or `[HOST]` commands inside the QNX VM. The QNX VM has no `make`, `python3`, or `bash` (its prompt shows `#`).
 
 ---
 
 ## Part 1. What you need
 
-- A Linux x86_64 machine with `git`, `make`, `gcc`, `python3`, `openssh-clients` (`ssh`/`scp`/`ssh-keygen`), `qemu-system-x86_64`, and `brctl` (`bridge-utils`)
-- **QNX SDP 8.0**, installed at `~/qnx800` (free non-commercial licence, about 11 GB; register at QNX Everywhere)
+### Linux (`x86_64` — Fedora 44)
+- `git`, `make`, `gcc`, `python3`, `openssh-clients` (`ssh`/`scp`/`ssh-keygen`), `qemu-system-x86_64`, and `brctl` (`bridge-utils`)
+- **QNX SDP 8.0** installed at `~/qnx800` (free non-commercial licence; register at QNX Everywhere)
 - `sudo` rights (QEMU bridge networking setup for `br0` or `virbr0` prompts for `sudo`)
 
-In Terminal 1, enter `bash` first (press Enter so your prompt becomes `bash-...$`), then check the QNX compiler works. **[HOST]**:
+In Terminal 1, enter `bash` first (press Enter so your prompt becomes `bash-...$`), then check the QNX compiler works **[HOST - Linux]**:
 
 ```sh
 . ~/qnx800/qnxsdp-env.sh
 qcc -V 2>&1 | head
+```
+
+### Windows 10/11 (`x86_64`)
+- `git`, OpenSSH Client (built into Windows 10/11), Python 3 (`python`), and QEMU for Windows (`winget install -e --id SoftwareFreedomConservancy.QEMU`)
+- **QNX SDP 8.0** installed at `C:\qnx800`
+- *(Optional)* **WSL2 (Ubuntu)** if you want to run the Linux host ASan/UBSan unit tests (`make host` and `make test-host`)
+
+In Terminal 1 (`cmd.exe`), load the QNX environment and verify `qcc` **[HOST - Windows]**:
+
+```bat
+C:\qnx800\qnxsdp-env.bat
+qcc -V
 ```
 
 Look for `gcc_ntox86_64` in the output — if it appears, you are ready.
@@ -48,6 +64,9 @@ Look for `gcc_ntox86_64` in the output — if it appears, you are ready.
 ---
 
 ## Part 2. Start the QNX virtual machine
+
+<details open>
+<summary><strong>Option 1: Linux Host (Fedora 44 — Bridge Networking)</strong></summary>
 
 ### 2a. One-time: build the VM image (skip if `~/qnx_target/output/ifs.bin` already exists)
 
@@ -75,8 +94,6 @@ mkqnximage --run
 - It may prompt for your `sudo` password to configure host bridge networking (`br0`).
 - **Leave Terminal 1 open.** It is the VM's serial console (`Ctrl-A` then `x`, or closing the terminal, shuts the VM down).
 - Wait until you see `Startup complete` and the QNX login/version banner, then press **Enter** once to get the `#` prompt.
-
-*(Optional headless background mode: `mkqnximage --run=-h` detaches QEMU to the background, writes boot logs to `~/qnx_target/output/qemu.out`, and is stopped later via `mkqnximage --stop`. Because `--run=-h` has no interactive console in that terminal, use `mkqnximage --run` above if you want to run `ifconfig` directly.)*
 
 ### 2c. Find the VM's address
 
@@ -121,7 +138,57 @@ If it prints `QNX noname 8.0.0 ... x86pc x86_64` (accept the host key prompt wit
 - **IPv6 link-local unreachable:** no route is needed — verify the `%<bridge>` suffix matches `ip link` on your laptop (for example `%br0` or `%virbr0`) and do not include `%vtnet0`.
 - **Connection refused / timeout:** verify Terminal 1 is still open and finished booting (`Startup complete`).
 
-Keep Terminal 2 open in `bash` so `TARGET_HOST` and `SCP_HOST` stay set for all steps below.
+</details>
+
+<details>
+<summary><strong>Option 2: Windows Host (Windows 10/11 — Local Port Forwarding)</strong></summary>
+
+### 2a. One-time: build the VM image (skip if `C:\qnx_target\output\ifs.bin` already exists)
+
+Ensure you have an SSH public key (`%USERPROFILE%\.ssh\id_ed25519.pub`), add QEMU to `PATH`, and build the QNX 8.0 `x86_64` QEMU image. **[HOST]** (Terminal 1, `cmd.exe`):
+
+```bat
+if not exist "%USERPROFILE%\.ssh\id_ed25519.pub" ssh-keygen -q -t ed25519 -N "" -f "%USERPROFILE%\.ssh\id_ed25519"
+C:\qnx800\qnxsdp-env.bat
+set PATH=%PATH%;C:\Program Files\qemu
+mkdir C:\qnx_target && cd /d C:\qnx_target
+mkqnximage --type=qemu --arch=x86_64 --ssh-ident="%USERPROFILE%\.ssh\id_ed25519.pub" --build
+```
+
+### 2b. Boot the VM
+
+In Terminal 1 (`cmd.exe`), launch QEMU **[HOST]**:
+
+```bat
+C:\qnx800\qnxsdp-env.bat
+set PATH=%PATH%;C:\Program Files\qemu
+cd /d C:\qnx_target
+mkqnximage --run
+```
+
+- On Windows, QEMU uses user-mode networking (no `br0` bridge or administrator prompt required).
+- **Leave Terminal 1 open** until you finish testing (`mkqnximage --stop` from Terminal 2 shuts it down cleanly).
+
+### 2c. Find the forwarded SSH port and connect from Terminal 2
+
+Open a **second** `cmd.exe` window and query the local QEMU address **[HOST]** (Terminal 2, `cmd.exe`):
+
+```bat
+C:\qnx800\qnxsdp-env.bat
+cd /d C:\qnx_target
+mkqnximage --getip
+```
+
+`mkqnximage --getip` prints a loopback address and port (for example `127.0.0.1:2222`). Set `QNX_PORT` to that port number and verify SSH:
+
+```bat
+set QNX_PORT=2222
+ssh -p %QNX_PORT% root@127.0.0.1 "uname -a"
+```
+
+*(If `mkqnximage --getip` prints a custom IP instead of `127.0.0.1:port`, connect directly with `ssh root@<IP>`.)*
+
+</details>
 
 ---
 
@@ -129,10 +196,10 @@ Keep Terminal 2 open in `bash` so `TARGET_HOST` and `SCP_HOST` stay set for all 
 
 ### 3a. Clone and build
 
-In Terminal 2 (**[HOST]**, already in `bash`):
+**Linux (`[HOST]`, Terminal 2 in `bash`):**
 
 ```sh
-git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
+git clone [https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git](https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git) standin-qnx
 cd standin-qnx
 . ~/qnx800/qnxsdp-env.sh
 make host          # builds host-portable core/ objects + build/host/standin_host
@@ -141,9 +208,21 @@ make qnx           # cross-compiles build/qnx/{standin,sensor_real,standin_proxy
 make secpol        # compiles optional secpol/standin.pol -> build/qnx/standin_secpol.bin
 ```
 
+**Windows (`[HOST]`, Terminal 2 in `cmd.exe`):**
+
+```bat
+C:\qnx800\qnxsdp-env.bat
+git clone [https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git](https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git) standin-qnx
+cd /d standin-qnx
+make qnx           # cross-compiles build/qnx/{standin,sensor_real,standin_proxy,test_client,demo_client}
+make secpol        # compiles optional secpol/standin.pol -> build/qnx/standin_secpol.bin
+```
+
+*(To run `make host` and `make test-host` on Windows, open a WSL2 Ubuntu shell in the same directory and run `make host && make test-host`.)*
+
 ### 3b. Generate extra fault files and copy everything to the VM
 
-In Terminal 2 (**[HOST]**, still inside `standin-qnx` in `bash`):
+**Linux (`[HOST]`, Terminal 2 in `bash`):**
 
 ```sh
 ./build/host/standin_host dump --trace tests/data/sensor_session.bin --json > /tmp/session.jsonl
@@ -154,15 +233,22 @@ make deploy QNX_IP="${TARGET_HOST}"
 scp -O /tmp/synth_faults/*.yaml "root@${SCP_HOST}:/tmp/synth_faults/"
 ```
 
-`make deploy` handles both IPv4 and IPv6 `QNX_IP` values, creates `/tmp/faults` and `/tmp/synth_faults` on the VM, and copies the QNX binaries, `tests/data/sensor_session.bin`, `tests/run_ci_suite.sh`, and `faults/*.yaml` into `/tmp/`. It does **not** copy the generated `/tmp/synth_faults/*.yaml` files, which is why the `scp` line after it is required before running `tests/run_ci_suite.sh`.
+**Windows (`[HOST]`, Terminal 2 in `cmd.exe`):**
+
+```bat
+if not exist "%TEMP%\synth_faults" mkdir "%TEMP%\synth_faults"
+python tools/ai_fault_gen.py --trace tests/data/sensor_session.bin --out-dir "%TEMP%\synth_faults"
+
+ssh -p %QNX_PORT% root@127.0.0.1 "mkdir -p /tmp/faults /tmp/synth_faults"
+scp -O -P %QNX_PORT% build/qnx/standin build/qnx/sensor_real build/qnx/standin_proxy build/qnx/test_client build/qnx/demo_client tests/data/sensor_session.bin tests/run_ci_suite.sh root@127.0.0.1:/tmp/
+scp -O -P %QNX_PORT% faults/*.yaml root@127.0.0.1:/tmp/faults/
+scp -O -P %QNX_PORT% "%TEMP%\synth_faults\*.yaml" root@127.0.0.1:/tmp/synth_faults/
+```
 
 ### 3c. Open a shell inside the VM
 
-In Terminal 2 (**[HOST]**):
-
-```sh
-ssh "root@${TARGET_HOST}"
-```
+- **Linux (`[HOST]`):** `ssh "root@${TARGET_HOST}"`
+- **Windows (`[HOST]`):** `ssh -p %QNX_PORT% root@127.0.0.1`
 
 Your prompt changes to `#`. **Everything marked `[QNX]` in Part 4 is typed inside this SSH session.**
 
@@ -246,25 +332,32 @@ Exit codes: **0** = PASS, **1** = FAIL (reason shown on the report banner),
 
 ### Step 5. Look at the HTML reports
 
-Leave the VM SSH session (type `exit` so you are back in Terminal 2's `[HOST]` `bash` prompt), then copy the reports to `/tmp/` on your laptop and open them. **[HOST]**:
+Leave the VM SSH session (type `exit` so you are back in Terminal 2's `[HOST]` prompt), then copy the reports to your laptop and open them:
 
+**Linux (`[HOST]`, `bash`):**
 ```sh
 scp -O "root@${SCP_HOST}:/tmp/pass.html" "root@${SCP_HOST}:/tmp/fail.html" /tmp/
 xdg-open /tmp/pass.html
 xdg-open /tmp/fail.html
 ```
 
-You get a PASS/FAIL banner, a timeline of requests, and fault badges. *(Copying to `/tmp/` keeps your `standin-qnx` git tree clean.)*
+**Windows (`[HOST]`, `cmd.exe`):**
+```bat
+scp -O -P %QNX_PORT% root@127.0.0.1:/tmp/pass.html root@127.0.0.1:/tmp/fail.html "%TEMP%\"
+start "" "%TEMP%\pass.html"
+start "" "%TEMP%\fail.html"
+```
+
+You get a PASS/FAIL banner, a timeline of requests, and fault badges. *(Copying to `/tmp/` or `%TEMP%` keeps your `standin-qnx` git tree clean.)*
 
 ---
 
 ## Part 5. Run the full automated test suite
 
-Make sure Part 3b (`make deploy` and copying `/tmp/synth_faults/*.yaml`) was run, then execute the target CI suite from Terminal 2. **[HOST]**:
+Make sure Part 3b (deploying binaries and `/tmp/synth_faults/*.yaml`) was run, then execute the target CI suite from Terminal 2:
 
-```sh
-ssh "root@${TARGET_HOST}" "sh /tmp/run_ci_suite.sh"
-```
+- **Linux (`[HOST]`):** `ssh "root@${TARGET_HOST}" "sh /tmp/run_ci_suite.sh"`
+- **Windows (`[HOST]`):** `ssh -p %QNX_PORT% root@127.0.0.1 "sh /tmp/run_ci_suite.sh"`
 
 It runs every scenario (hang, delay, errno, corrupt, vanish, bad YAML, stock `devc-ser8250` serial driver record/replay, plus `--check-faults` on every YAML file) and checks `pidin` after every case so no leftover process, stale mount, or unexpected `REPLY`-blocked thread remains.
 Expected final summary line:
@@ -283,8 +376,9 @@ The suite asserts the expected outcome for each scenario.
 > **Take a VM snapshot first** and keep a second SSH session open. A wrong policy can lock
 > you out of SSH. Rebooting the VM clears the runtime policy (it is never baked into the image).
 
-Take a cold snapshot in Terminal 2 (**[HOST]**, stopping the VM cleanly first — remember to re-check `ifconfig` in Terminal 1 after rebooting if your address changes):
+Take a cold snapshot in Terminal 2 (**[HOST]**, stopping the VM cleanly first — remember to re-check your VM address/port after rebooting):
 
+**Linux (`[HOST]`, `bash`):**
 ```sh
 (
   . ~/qnx800/qnxsdp-env.sh
@@ -294,12 +388,26 @@ Take a cold snapshot in Terminal 2 (**[HOST]**, stopping the VM cleanly first �
 )
 ```
 
-Restart the VM in Terminal 1 (`cd ~/qnx_target && mkqnximage --run`), re-check `ifconfig` in Terminal 1 and update `TARGET_HOST` / `SCP_HOST` in Terminal 2 if the address changed, then push `standin_secpol.bin` and `secpolpush` from Terminal 2 (**[HOST]**):
-
-```sh
-scp -O build/qnx/standin_secpol.bin "$QNX_TARGET/x86_64/bin/secpolpush" "root@${SCP_HOST}:/tmp/"
-ssh "root@${TARGET_HOST}"
+**Windows (`[HOST]`, `cmd.exe`):**
+```bat
+C:\qnx800\qnxsdp-env.bat
+cd /d C:\qnx_target
+mkqnximage --stop
+xcopy /E /I output output_snapshot
 ```
+
+Restart the VM in Terminal 1 (`mkqnximage --run`), re-check your address/port in Terminal 2, then push `standin_secpol.bin` and `secpolpush`:
+
+- **Linux (`[HOST]`):**
+  ```sh
+  scp -O build/qnx/standin_secpol.bin "$QNX_TARGET/x86_64/bin/secpolpush" "root@${SCP_HOST}:/tmp/"
+  ssh "root@${TARGET_HOST}"
+  ```
+- **Windows (`[HOST]`):**
+  ```bat
+  scp -O -P %QNX_PORT% build/qnx/standin_secpol.bin "%QNX_TARGET%\x86_64\bin\secpolpush" root@127.0.0.1:/tmp/
+  ssh -p %QNX_PORT% root@127.0.0.1
+  ```
 
 Activate the policy and run a confined `standin test` inside the VM (**[QNX]**):
 
@@ -322,16 +430,18 @@ backend driver path during `standin record` was **not** verified.
 
 | Symptom | Fix |
 |---|---|
-| `This script can be sourced only from bash` / `make: ...` errors | Type `bash` + Enter first on your `[HOST]` terminal, then `cd` into `standin-qnx` and source `qnxsdp-env.sh` |
-| Terminal sits at `bash-5.3$` after pasting a block | You pasted `bash` together with other commands; press Enter or paste the remaining lines into `bash-5.3$` |
-| `slay: command not found` or `/tmp/sensor_real: No such file` | You typed a `[QNX]` command on your laptop; run `ssh "root@${TARGET_HOST}"` first |
-| `Usage: make deploy QNX_IP=<target-ip>` | `TARGET_HOST` is empty in your current shell; re-run step 2d |
-| `ssh` hangs or `No route to host` | Re-check `ifconfig` (2c) and `ip link` bridge name (2d); for IPv4 AutoIP run `sudo ip route replace <ip>/32 dev <bridge>`; verify Terminal 1 is still running |
-| `Permission denied (publickey)` on `ssh root@...` | Rebuild the VM image with `--ssh-ident="$HOME/.ssh/id_ed25519.pub"` (step 2a) |
-| `REMOTE HOST IDENTIFICATION HAS CHANGED!` / `host key changed` | Clear the old entry after rebuilding a VM: `ssh-keygen -R "<address>"` |
+| `This script can be sourced only from bash` (Linux) | Type `bash` + Enter first on your `[HOST]` terminal, then `cd` into `standin-qnx` and source `qnxsdp-env.sh` |
+| `qcc` or `mkqnximage` not recognized on Windows | Use `cmd.exe` (not PowerShell) and run `C:\qnx800\qnxsdp-env.bat` in that window first |
+| `python3` opens Microsoft Store on Windows | Use `python` instead of `python3` in `cmd.exe` |
+| `slay: command not found` or `/tmp/sensor_real: No such file` | You typed a `[QNX]` command on your laptop; `ssh` into the VM first |
+| `Usage: make deploy QNX_IP=<target-ip>` (Linux) | `TARGET_HOST` is empty in your current shell; re-run step 2d |
+| `ssh` hangs or `No route to host` (Linux) | Re-check `ifconfig` (2c) and `ip link` bridge name (2d); for IPv4 AutoIP run `sudo ip route replace <ip>/32 dev <bridge>` |
+| `Connection refused` on Windows `ssh -p 2222` | Verify Terminal 1 finished booting (`Startup complete`) and re-run `mkqnximage --getip` in `C:\qnx_target` to confirm the forwarded port |
+| `Permission denied (publickey)` on `ssh root@...` | Rebuild the VM image with `--ssh-ident` pointing to your `id_ed25519.pub` (step 2a) |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED!` | Clear the old entry after rebuilding a VM: `ssh-keygen -R "<address>"` (or `ssh-keygen -R "[127.0.0.1]:2222"` on Windows) |
 | `/dev/sensor0: No such file or directory` | `standin replay` / `record` is not running; check `pidin \| grep standin` |
 | Stale processes confuse results | `slay -f standin; slay -f sensor_real; slay -f demo_client` inside `[QNX]` |
-| Suite fails on `synth_*` or count is not 25 | Run the `ai_fault_gen.py` + `scp` of `/tmp/synth_faults/*.yaml` in step 3b |
+| Suite fails on `synth_*` or count is not 25 | Run the `ai_fault_gen.py` + `scp` of `synth_faults/*.yaml` in step 3b |
 | Security policy locked you out | Reboot the VM (the runtime policy is cleared on reboot) |
 
 ---
