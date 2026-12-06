@@ -210,7 +210,9 @@ ls /dev/sensor_real            # should say: No such file or directory
 sleep 1
 /tmp/demo_client --naive /dev/sensor0 > /tmp/replay_client.out
 slay standin; sleep 1; slay -f standin
-diff /tmp/rec_client.out /tmp/replay_client.out && echo IDENTICAL
+grep '^demo_client\[' /tmp/rec_client.out > /tmp/rec_samples.txt
+grep '^demo_client\[' /tmp/replay_client.out > /tmp/replay_samples.txt
+diff /tmp/rec_samples.txt /tmp/replay_samples.txt && echo IDENTICAL
 ```
 
 `IDENTICAL` means the client got the exact same data from the replay as from the real driver,
