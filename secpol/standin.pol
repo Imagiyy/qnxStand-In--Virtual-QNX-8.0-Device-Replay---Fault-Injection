@@ -7,7 +7,7 @@ type standin_t;
 type standin_client_t;
 type standin_denied_t;
 
-# Allow QNX OpenSSH privilege separation under runtime policy.
+# Derive privsep sub-type so QNX OpenSSH sshd-auth resolves its runtime type.
 derive_type default privsep default;
 
 # Keep existing root/system processes in type `default` fully operational.
@@ -22,6 +22,7 @@ allow default self:ability {
     map_fixed path_trust swap rconstraint child_newapp public_channel
     aps_root able_create runstate_burst default_timer_tolerance
     xprocess_query chroot power prot_write_and_exec srandom hyp rlimit_peer
+    # Allow default processes unrestricted channel connections (all channel types).
     channel_connect settypeid
     mac_policy able_priv xprocess_able xprocess_debug xprocess_mem_read
     high_resolution_timer untrusted_exec server_monitor sigev_thread privreg
@@ -37,12 +38,14 @@ allow_attach standin_t {
 };
 allow standin_t self:ability {
     pathspace public_channel prot_exec map_fixed timer sigev_thread
+    # Allow standin_t to connect to system/filesystem/client IPC channels.
     spawn fork wait signal connection pgrp rlimit event channel_connect
 };
 
 # Authorized client type: permitted to connect to standin_t channels (no pathspace).
 allow standin_client_t self:ability {
     prot_exec map_fixed public_channel timer signal pgrp fork spawn wait rlimit
+    # Grant unrestricted channel_connect so authorized clients reach /dev/sensor0.
     channel_connect
 };
 
@@ -51,4 +54,5 @@ allow standin_client_t self:ability {
 allow standin_denied_t self:ability {
     prot_exec map_fixed public_channel timer signal pgrp rlimit
 };
+# Restrict standin_denied_t to default channels only (denies standin_t connect).
 allow standin_denied_t default:channel connect;

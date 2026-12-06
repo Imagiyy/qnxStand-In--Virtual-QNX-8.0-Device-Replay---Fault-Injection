@@ -101,9 +101,14 @@ secpol -Q   # prints policy id:1
 ```
 
 Verified target behavior under active `policy id:1`:
-- Authorized test (`on -T standin_t /tmp/standin test ...`): `verdict=PASS` (`exit 0`, `mismatches=0`).
-- Unauthorized path attach (`on -T standin_t /tmp/standin replay --mount /dev/forbidden0 ...`): `resmgr_attach: Permission denied` (`exit 1`).
-- Unauthorized client (`on -T standin_denied_t /tmp/demo_client --naive /dev/sensor0`): `open(/dev/sensor0) failed errno=1 (Operation not permitted)` (`exit 1`).
+- **Attach restriction (`standin_t`):** `on -T standin_t /tmp/standin replay --mount /dev/forbidden0 ...` failed at attach (`resmgr_attach: Permission denied`, exit `1`), whereas `/dev/sensor0` succeeded.
+- **Denied client IPC (`standin_denied_t`):** `on -T standin_denied_t /tmp/demo_client --naive /dev/sensor0` failed at open (`open(/dev/sensor0) failed errno=1 (Operation not permitted)`, `EPERM`, exit `1`), while `on -T standin_client_t` passed.
+- **Confined `standin test` (`standin_t`):** `on -T standin_t /tmp/standin test ...` passed end-to-end (`verdict=PASS`, exit `0`, `mismatches=0`, `unblocks=1`).
+
+**Scope notes:**
+- Only processes explicitly launched under `on -T <type>` (`standin_t`, `standin_client_t`, `standin_denied_t`) are confined.
+- The `default` type stays permissive (`allow_attach default /...;`, `allow_link default /...;`, full abilities) so existing daemons (`sshd`, `sensor_real`, root shells) continue running unmodified.
+- Backend-path protection (confining `--target` driver paths during `standin record` or protecting arbitrary backend servers) was **NOT verified**.
 
 ## Prior Art
 
