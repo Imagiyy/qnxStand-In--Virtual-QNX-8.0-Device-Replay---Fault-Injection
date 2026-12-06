@@ -5,7 +5,7 @@
 > [!NOTE]
 > **Section 4.6(i) Verification Scope:** Functional verification results only; no measured performance metrics. All millisecond values in fault specs (`ms`, `recover_after_ms`) and CLI options (`--timeout-s`, `--timeout-ms`) are configured fault parameters or watchdog bounds, never measured timings.
 
-> **Status (Feature Freeze):** Host core libraries and trace-aware fault synthesis pass ASan/UBSan + Python tests (`make test-host`). QNX 8.0 binaries cross-compiled via `qcc -Vgcc_ntox86_64` and verified end-to-end on QEMU x86_64 across M1 proxy parity, M6b/M6c `standin test` scenarios, M7b `tests/run_ci_suite.sh` (`24/24` passing checks on clean boot), and M6d runtime `secpol` isolation (`policy id:1`).
+> **Status (Feature Freeze):** Host core libraries and trace-aware fault synthesis pass ASan/UBSan + Python tests (`make test-host`). QNX 8.0 binaries cross-compiled via `qcc -Vgcc_ntox86_64` and verified end-to-end on QEMU x86_64 across M1 proxy parity, M6b/M6c `standin test` scenarios, M7b `tests/run_ci_suite.sh` (`25/25` passing checks), and M6d runtime `secpol` isolation (`policy id:1`).
 
 ---
 
@@ -48,11 +48,11 @@ ssh "root@${TARGET_HOST}" "uname -a"
   - Verified via `standin_proxy` forwarding parity (`M1`: `/tmp/test_client /dev/sensor_real` output matched `/tmp/test_client /dev/sensor0`).
   - Verified end-to-end via **`standin record`, `standin replay`, and `standin test`**:
     - Single-session trace (`/tmp/demo_trace.bin` recorded with `demo_client --naive`) replayed against `demo_client --robust` and `demo_client --naive` under normal operation, `hang_read3.yaml`, `delay.yaml`, and `vanish_recover.yaml`.
-    - Multi-session trace (`tests/data/sensor_session.bin`) replayed against `test_client` under `errno_eio.yaml`, `corrupt_vanish.yaml`, and synthesized `synth_faults/01..04` via `tests/run_ci_suite.sh` (`24/24` passing checks on clean QEMU boot).
+    - Multi-session trace (`tests/data/sensor_session.bin`) replayed against `test_client` under `errno_eio.yaml`, `corrupt_vanish.yaml`, and synthesized `synth_faults/01..04` via `tests/run_ci_suite.sh` (`25/25` passing checks).
     - Confined target execution (`standin_t`, `standin_client_t`, `standin_denied_t`) verified under runtime `secpol` (`policy id:1`).
-- **`devc-ser8250` (`/dev/ser2`, QNX serial Resource Manager):**
-  - Verified **via `standin_proxy` only** (`open`, `devctl`, `write`, `close`).
-  - **Serial (`/dev/ser2`) was not recorded or replayed.**
+- **`devc-ser8250` (`/dev/ser2` / `/dev/ser3`, QNX serial Resource Manager):**
+  - Verified via `standin_proxy` on `/dev/ser2` (`open`, `devctl`, `write`, `close`).
+  - Verified functionally via **`standin record` and `standin replay`** on spare unit `devc-ser8250 -u2 2f8,3` (whether created as `/dev/ser3` on clean boot or `/dev/ser2` after `slay devc-ser8250`, mounted at `/dev/ser_rec`): `stty < /dev/ser_rec` and `echo hello > /dev/ser_rec` replayed offline with identical `stty` output (`diff` exit `0`), `write` ok, and `0` mismatches (`devc_ser8250_stty_echo_replay` in `tests/run_ci_suite.sh`). **No `read()` operations or fault-injection rules were exercised on the serial driver.**
 
 ---
 

@@ -11,6 +11,8 @@ FAULTS_DIR=${FAULTS_DIR:-/tmp/faults}
 SYNTH_DIR=${SYNTH_DIR:-/tmp/synth_faults}
 SESSION_TRACE=${SESSION_TRACE:-/tmp/sensor_session.bin}
 DEMO_TRACE=${DEMO_TRACE:-/tmp/demo_trace.bin}
+SER_TRACE=${SER_TRACE:-/tmp/ser_trace.bin}
+SER_MOUNT=${SER_MOUNT:-/dev/ser_rec}
 OUT_DIR=${OUT_DIR:-/tmp/ci_reports}
 MOUNT_DEV=${MOUNT_DEV:-/dev/sensor0}
 
@@ -250,6 +252,107 @@ EOF
 run_test_case "bad_yaml_harness_err" 2 \
     "${DEMO_TRACE}" "${BAD_YAML}" \
     "${DEMO_CLIENT} --robust ${MOUNT_DEV}" 5 "07_bad_yaml" ""
+
+# 7b. Serial Resource Manager (devc-ser8250 /dev/ser2 or /dev/ser3) record -> kill -> replay parity (no read)
+run_ser2_record_replay_case() {
+    label="devc_ser8250_stty_echo_replay"
+    ser_rec_log="${OUT_DIR}/ser2_record.log"
+    ser_rep_log="${OUT_DIR}/ser2_replay.log"
+    ser_stty_rec="${OUT_DIR}/ser2_stty_rec.out"
+    ser_stty_rep="${OUT_DIR}/ser2_stty_rep.out"
+    ser_diff_out="${OUT_DIR}/ser2_stty.diff"
+
+    rm -f "${SER_TRACE}" "${ser_rec_log}" "${ser_rep_log}" \
+          "${ser_stty_rec}" "${ser_stty_rep}" "${ser_diff_out}"
+
+    had_ser2=0
+    [ -e /dev/ser2 ] && had_ser2=1
+    had_ser3=0
+    [ -e /dev/ser3 ] && had_ser3=1
+
+    if [ "${had_ser3}" -eq 0 ]; then
+        devc-ser8250 -u2 2f8,3 >/dev/null 2>&1 &
+        sleep 1
+    fi
+
+    ser_target=""
+    if [ "${had_ser3}" -eq 0 ] && [ -e /dev/ser3 ]; then
+        ser_target="/dev/ser3"
+    elif [ "${had_ser2}" -eq 0 ] && [ -e /dev/ser2 ]; then
+        ser_target="/dev/ser2"
+    elif [ -e /dev/ser3 ]; then
+        ser_target="/dev/ser3"
+    elif [ -e /dev/ser2 ]; then
+        ser_target="/dev/ser2"
+    fi
+
+    if [ -z "${ser_target}" ]; then
+        record_case_result 0 "${label}" "no /dev/ser2 or /dev/ser3 after devc-ser8250 startup"
+        return 0
+    fi
+
+    "${STANDIN}" record --target "${ser_target}" --mount "${SER_MOUNT}" --out "${SER_TRACE}" > "${ser_rec_log}" 2>&1 &
+    sleep 1
+    stty < "${SER_MOUNT}" > "${ser_stty_rec}" 2>&1
+    rec_stty_rc=$?
+    echo hello > "${SER_MOUNT}" 2>/dev/null
+    rec_echo_rc=$?
+    slay standin >/dev/null 2>&1 || true
+    sleep 1
+    cleanup_procs
+
+    if [ "${rec_stty_rc}" -ne 0 ] || [ "${rec_echo_rc}" -ne 0 ] || [ ! -s "${SER_TRACE}" ]; then
+        cat "${ser_rec_log}" || true
+        record_case_result 0 "${label}" "${ser_target} record failed (stty_rc=${rec_stty_rc}, echo_rc=${rec_echo_rc})"
+        return 0
+    fi
+
+    slay -f devc-ser8250 >/dev/null 2>&1 || true
+    sleep 1
+    if [ -e "${ser_target}" ]; then
+        record_case_result 0 "${label}" "stale ${ser_target} remained after slay devc-ser8250"
+        return 0
+    fi
+
+    "${STANDIN}" replay --trace "${SER_TRACE}" --mount "${SER_MOUNT}" > "${ser_rep_log}" 2>&1 &
+    sleep 1
+    stty < "${SER_MOUNT}" > "${ser_stty_rep}" 2>&1
+    rep_stty_rc=$?
+    echo hello > "${SER_MOUNT}" 2>/dev/null
+    rep_echo_rc=$?
+    slay standin >/dev/null 2>&1 || true
+    sleep 1
+    cleanup_procs
+
+    if [ -e "${SER_MOUNT}" ]; then
+        record_case_result 0 "${label}" "stale mount ${SER_MOUNT} still exists"
+        return 0
+    fi
+    if ! assert_clean_target "${label}"; then
+        cleanup_procs
+        record_case_result 0 "${label}" "unclean pidin/mount after ${ser_target} replay"
+        return 0
+    fi
+    if [ "${rep_stty_rc}" -ne 0 ] || [ "${rep_echo_rc}" -ne 0 ]; then
+        cat "${ser_rep_log}" || true
+        record_case_result 0 "${label}" "${ser_target} replay client failed (stty_rc=${rep_stty_rc}, echo_rc=${rep_echo_rc})"
+        return 0
+    fi
+    if ! diff -u "${ser_stty_rec}" "${ser_stty_rep}" > "${ser_diff_out}" 2>&1; then
+        cat "${ser_diff_out}" || true
+        record_case_result 0 "${label}" "${ser_target} stty output mismatch between record and replay"
+        return 0
+    fi
+    if ! grep "mismatches=0" "${ser_rep_log}" >/dev/null 2>&1; then
+        cat "${ser_rep_log}" || true
+        record_case_result 0 "${label}" "${ser_target} replay log did not report mismatches=0"
+        return 0
+    fi
+
+    record_case_result 1 "${label}" "${ser_target} stty diff=0, write ok, mismatches=0"
+}
+
+run_ser2_record_replay_case
 
 # 8. Validate all checked-in faults/*.yaml and synthesized YAML files with --check-faults
 for f in "${FAULTS_DIR}"/*.yaml; do
