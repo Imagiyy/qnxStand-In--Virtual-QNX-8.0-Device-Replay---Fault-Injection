@@ -1,0 +1,290 @@
+#!/bin/sh
+# Target-side POSIX sh CI verification suite for Stand-In (M7b).
+# Runs on QNX 8.0 target against /tmp/ binaries, traces, and fault specs.
+# Emits one PASS/FAIL line per case and a final summary; no timing output.
+
+STANDIN=${STANDIN:-/tmp/standin}
+SENSOR_REAL=${SENSOR_REAL:-/tmp/sensor_real}
+DEMO_CLIENT=${DEMO_CLIENT:-/tmp/demo_client}
+TEST_CLIENT=${TEST_CLIENT:-/tmp/test_client}
+FAULTS_DIR=${FAULTS_DIR:-/tmp/faults}
+SYNTH_DIR=${SYNTH_DIR:-/tmp/synth_faults}
+SESSION_TRACE=${SESSION_TRACE:-/tmp/sensor_session.bin}
+DEMO_TRACE=${DEMO_TRACE:-/tmp/demo_trace.bin}
+OUT_DIR=${OUT_DIR:-/tmp/ci_reports}
+MOUNT_DEV=${MOUNT_DEV:-/dev/sensor0}
+
+PASSED=0
+FAILED=0
+
+cleanup_procs() {
+    slay -f standin >/dev/null 2>&1 || true
+    slay -f demo_client >/dev/null 2>&1 || true
+    slay -f test_client >/dev/null 2>&1 || true
+    slay -f sensor_real >/dev/null 2>&1 || true
+}
+
+assert_clean_target() {
+    case_label=$1
+    pidin_snap="${OUT_DIR}/pidin_snap.txt"
+    mkdir -p "${OUT_DIR}"
+    pidin > "${pidin_snap}"
+
+    if grep -E "standin|demo_client|test_client|sensor_real" "${pidin_snap}" >/dev/null 2>&1; then
+        echo "FAIL  ${case_label} (leftover process in pidin)"
+        grep -E "standin|demo_client|test_client|sensor_real" "${pidin_snap}" || true
+        rm -f "${pidin_snap}"
+        return 1
+    fi
+    if grep " REPLY " "${pidin_snap}" | grep -Ev "proc/boot/ksh|proc/boot/pidin" >/dev/null 2>&1; then
+        echo "FAIL  ${case_label} (REPLY-blocked process detected in pidin)"
+        grep " REPLY " "${pidin_snap}" | grep -Ev "proc/boot/ksh|proc/boot/pidin" || true
+        rm -f "${pidin_snap}"
+        return 1
+    fi
+    rm -f "${pidin_snap}"
+    if [ -e "${MOUNT_DEV}" ]; then
+        echo "FAIL  ${case_label} (stale mount ${MOUNT_DEV} still exists)"
+        return 1
+    fi
+    return 0
+}
+
+record_case_result() {
+    ok=$1
+    label=$2
+    detail=$3
+    if [ "${ok}" -eq 1 ]; then
+        PASSED=$((PASSED + 1))
+        echo "PASS  ${label} (${detail})"
+    else
+        FAILED=$((FAILED + 1))
+        echo "FAIL  ${label} (${detail})"
+    fi
+}
+
+run_test_case() {
+    label=$1
+    expected_rc=$2
+    trace_file=$3
+    faults_file=$4
+    client_cmd=$5
+    timeout_s=$6
+    report_base=$7
+    extra_args=$8
+
+    html_out="${OUT_DIR}/${report_base}.html"
+    json_out="${OUT_DIR}/${report_base}.json"
+    rm -f "${html_out}" "${json_out}"
+
+    # shellcheck disable=SC2086
+    "${STANDIN}" test \
+        --trace "${trace_file}" \
+        --faults "${faults_file}" \
+        --cmd "${client_cmd}" \
+        --report "${html_out}" \
+        --json "${json_out}" \
+        --mount "${MOUNT_DEV}" \
+        --timeout-s "${timeout_s}" ${extra_args} \
+        > "${OUT_DIR}/${report_base}.log" 2>&1
+    rc=$?
+
+    if ! assert_clean_target "${label}"; then
+        cleanup_procs
+        record_case_result 0 "${label}" "rc=${rc}, unclean pidin/mount after case"
+        return 0
+    fi
+
+    if [ "${rc}" -ne "${expected_rc}" ]; then
+        cat "${OUT_DIR}/${report_base}.log" || true
+        record_case_result 0 "${label}" "rc=${rc}, expected ${expected_rc}"
+        return 0
+    fi
+
+    if [ "${expected_rc}" -eq 2 ]; then
+        if [ -e "${html_out}" ]; then
+            record_case_result 0 "${label}" "rc=2 wrote unexpected report ${html_out}"
+            return 0
+        fi
+    else
+        if [ ! -s "${html_out}" ] || [ ! -s "${json_out}" ]; then
+            record_case_result 0 "${label}" "rc=${rc}, missing report output"
+            return 0
+        fi
+    fi
+
+    record_case_result 1 "${label}" "standin test rc=${rc}, expected ${expected_rc}"
+}
+
+run_check_faults_file() {
+    label=$1
+    trace_file=$2
+    yaml_file=$3
+
+    out=$("${STANDIN}" replay --trace "${trace_file}" --faults "${yaml_file}" --check-faults 2>&1)
+    rc=$?
+
+    if ! assert_clean_target "${label}"; then
+        cleanup_procs
+        record_case_result 0 "${label}" "unclean pidin after check-faults"
+        return 0
+    fi
+
+    case "${out}" in
+        *"warnings=0"*) has_zero_warn=1 ;;
+        *) has_zero_warn=0 ;;
+    esac
+
+    if [ "${rc}" -eq 0 ] && [ "${has_zero_warn}" -eq 1 ]; then
+        record_case_result 1 "${label}" "${out}"
+    else
+        record_case_result 0 "${label}" "rc=${rc}, output=${out}"
+    fi
+}
+
+echo "=== Stand-In Target CI Suite ==="
+cleanup_procs
+echo "--- Initial pidin check ---"
+pidin | head -n 1
+if ! assert_clean_target "startup"; then
+    echo "CI ABORT: target state not clean before suite"
+    exit 1
+fi
+
+for bin in "${STANDIN}" "${SENSOR_REAL}" "${DEMO_CLIENT}" "${TEST_CLIENT}"; do
+    if [ ! -x "${bin}" ]; then
+        echo "CI ABORT: missing executable ${bin}"
+        exit 2
+    fi
+done
+
+if [ ! -f "${SESSION_TRACE}" ]; then
+    echo "CI ABORT: missing ${SESSION_TRACE}"
+    exit 2
+fi
+
+mkdir -p "${OUT_DIR}"
+
+if [ ! -f "${DEMO_TRACE}" ]; then
+    echo "--- Recording single-session demo trace (${DEMO_TRACE}) ---"
+    "${SENSOR_REAL}" > "${OUT_DIR}/sensor_real.log" 2>&1 &
+    sleep 1
+    "${STANDIN}" record --target /dev/sensor_real --mount /dev/sensor_rec --out "${DEMO_TRACE}" > "${OUT_DIR}/demo_rec.log" 2>&1 &
+    sleep 1
+    "${DEMO_CLIENT}" --naive /dev/sensor_rec > "${OUT_DIR}/demo_rec_client.log" 2>&1
+    rec_rc=$?
+    slay standin >/dev/null 2>&1 || true
+    sleep 1
+    cleanup_procs
+    if [ "${rec_rc}" -ne 0 ] || [ ! -s "${DEMO_TRACE}" ] || ! assert_clean_target "demo_record"; then
+        echo "CI ABORT: failed recording ${DEMO_TRACE} (rc=${rec_rc})"
+        exit 1
+    fi
+fi
+
+# 1. Robust client + hang_read3 -> PASS (0)
+run_test_case "hang_robust" 0 \
+    "${DEMO_TRACE}" "${FAULTS_DIR}/hang_read3.yaml" \
+    "${DEMO_CLIENT} --robust ${MOUNT_DEV}" 5 "01_hang_robust" "--eof=error"
+
+# 2. Naive client + hang_read3 -> FAIL (1, watchdog triggers)
+run_test_case "hang_naive_watchdog" 1 \
+    "${DEMO_TRACE}" "${FAULTS_DIR}/hang_read3.yaml" \
+    "${DEMO_CLIENT} --naive ${MOUNT_DEV}" 2 "02_hang_naive" "--eof=error"
+
+# 3. Delay -> PASS (0, configured 150 ms delay with 400 ms client timeout)
+run_test_case "delay_robust" 0 \
+    "${DEMO_TRACE}" "${FAULTS_DIR}/delay.yaml" \
+    "${DEMO_CLIENT} --robust --timeout-ms 400 ${MOUNT_DEV}" 5 "03_delay" "--eof=error"
+
+# 4. Errno EIO (paired with sensor_session.bin + test_client; expect nonzero -> test rc=0)
+run_test_case "errno_eio" 0 \
+    "${SESSION_TRACE}" "${FAULTS_DIR}/errno_eio.yaml" \
+    "${TEST_CLIENT} ${MOUNT_DEV}" 5 "04_errno_eio" ""
+
+# 5. Corrupt bit-flip + all synthesized YAML scenarios paired with sensor_session.bin + test_client
+if [ -f "${SYNTH_DIR}/01_hang_after_cfg.yaml" ]; then
+    run_test_case "synth_01_hang_after_cfg" 0 \
+        "${SESSION_TRACE}" "${SYNTH_DIR}/01_hang_after_cfg.yaml" \
+        "${TEST_CLIENT} --timeout-ms 200 --retry 2 ${MOUNT_DEV}" 5 "05_synth_01_hang" ""
+fi
+
+if [ -f "${SYNTH_DIR}/02_bitflip_nonzero.yaml" ]; then
+    run_test_case "corrupt_bitflip_synth" 0 \
+        "${SESSION_TRACE}" "${SYNTH_DIR}/02_bitflip_nonzero.yaml" \
+        "${TEST_CLIENT} ${MOUNT_DEV}" 5 "05_corrupt_bitflip" ""
+else
+    record_case_result 0 "corrupt_bitflip_synth" "missing ${SYNTH_DIR}/02_bitflip_nonzero.yaml"
+fi
+
+if [ -f "${SYNTH_DIR}/03_eagain_burst.yaml" ]; then
+    run_test_case "synth_03_eagain_burst" 0 \
+        "${SESSION_TRACE}" "${SYNTH_DIR}/03_eagain_burst.yaml" \
+        "${TEST_CLIENT} ${MOUNT_DEV}" 5 "05_synth_03_eagain" ""
+fi
+
+if [ -f "${SYNTH_DIR}/04_delay_end.yaml" ]; then
+    run_test_case "synth_04_delay_end" 0 \
+        "${SESSION_TRACE}" "${SYNTH_DIR}/04_delay_end.yaml" \
+        "${TEST_CLIENT} ${MOUNT_DEV}" 5 "05_synth_04_delay" ""
+fi
+
+# 5b. Corrupt + Vanish combined gate (corrupt_vanish.yaml paired with sensor_session.bin + test_client; expect nonzero -> test rc=0)
+run_test_case "corrupt_vanish_test_client" 0 \
+    "${SESSION_TRACE}" "${FAULTS_DIR}/corrupt_vanish.yaml" \
+    "${TEST_CLIENT} ${MOUNT_DEV}" 5 "05b_corrupt_vanish" ""
+
+# 6. Vanish + recover with robust client (vanish_recover.yaml paired with demo_trace.bin + demo_client --robust; expect 0 -> test rc=0)
+run_test_case "vanish_robust_recover" 0 \
+    "${DEMO_TRACE}" "${FAULTS_DIR}/vanish_recover.yaml" \
+    "${DEMO_CLIENT} --robust ${MOUNT_DEV}" 6 "06_vanish_robust" "--eof=error"
+
+# 7. Bad YAML -> Harness error exit 2 (writes no report)
+BAD_YAML="${OUT_DIR}/bad_syntax.yaml"
+cat > "${BAD_YAML}" <<'EOF'
+scenario: bad_yaml
+rules:
+  - match: { op: READ, occurrence: 1 }
+    action: invalid_fault_action
+EOF
+run_test_case "bad_yaml_harness_err" 2 \
+    "${DEMO_TRACE}" "${BAD_YAML}" \
+    "${DEMO_CLIENT} --robust ${MOUNT_DEV}" 5 "07_bad_yaml" ""
+
+# 8. Validate all checked-in faults/*.yaml and synthesized YAML files with --check-faults
+for f in "${FAULTS_DIR}"/*.yaml; do
+    if [ ! -f "$f" ]; then
+        record_case_result 0 "check_faults_dir" "no yaml files in ${FAULTS_DIR}"
+        break
+    fi
+    bname=$(basename "$f")
+    run_check_faults_file "check_${bname}" "${SESSION_TRACE}" "$f"
+done
+
+if [ -d "${SYNTH_DIR}" ]; then
+    found_synth=0
+    for f in "${SYNTH_DIR}"/*.yaml; do
+        if [ -f "$f" ]; then
+            found_synth=1
+            bname=$(basename "$f")
+            run_check_faults_file "check_synth_${bname}" "${SESSION_TRACE}" "$f"
+        fi
+    done
+    if [ "${found_synth}" -eq 0 ]; then
+        record_case_result 0 "check_synth_dir" "no generated yaml files in ${SYNTH_DIR}"
+    fi
+else
+    record_case_result 0 "check_synth_dir" "missing ${SYNTH_DIR}"
+fi
+
+# Extra cross-check: robust demo-trace specs also check cleanly against demo_trace.bin
+for bname in hang_read3.yaml delay.yaml vanish_recover.yaml; do
+    run_check_faults_file "check_demo_${bname}" "${DEMO_TRACE}" "${FAULTS_DIR}/${bname}"
+done
+
+echo "=== CI SUMMARY: passed=${PASSED} failed=${FAILED} reports=${OUT_DIR} ==="
+if [ "${FAILED}" -ne 0 ]; then
+    exit 1
+fi
+exit 0
+

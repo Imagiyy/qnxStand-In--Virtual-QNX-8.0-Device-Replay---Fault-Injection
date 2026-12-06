@@ -48,7 +48,7 @@ host: $(CORE_OBJS) $(BUILD_HOST)/standin_host | $(BUILD_HOST)
 	fi
 
 section8-check:
-	@if grep -rnEi 'latency|throughput|overhead|benchmark|µs|us/' core/report.c core/report.h tests/data/ qnx/ core/ include/ faults/ secpol/ tools/; then \
+	@if grep -rnEi 'latency|throughput|overhead|benchmark|µs|us/' core/report.c core/report.h tests/data/ tests/run_ci_suite.sh qnx/ core/ include/ faults/ secpol/ tools/; then \
 		echo "ERROR: Section 8 forbidden timing/benchmark token found!" >&2; \
 		exit 1; \
 	fi

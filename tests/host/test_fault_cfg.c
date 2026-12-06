@@ -148,7 +148,8 @@ static void test_fault_suite_files(void) {
         "faults/hang.yaml",
         "faults/hang_read3.yaml",
         "faults/errno_eio.yaml",
-        "faults/corrupt_vanish.yaml"
+        "faults/corrupt_vanish.yaml",
+        "faults/vanish_recover.yaml"
     };
     char err[256];
     for (size_t i = 0U; i < sizeof(files) / sizeof(files[0]); i++) {
