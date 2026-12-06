@@ -24,7 +24,7 @@ QNX_USER     ?= root
 QNX_PORT     ?= 22
 QNX_DEST     ?= /tmp/
 
-.PHONY: all host test-host section8-check qnx deploy clean
+.PHONY: all host test-host section8-check secpol qnx deploy clean
 
 all: host
 
@@ -45,7 +45,7 @@ host: $(CORE_OBJS) | $(BUILD_HOST)
 	fi
 
 section8-check:
-	@if grep -rnEi 'latency|throughput|overhead|benchmark|µs|us/' core/report.c core/report.h tests/data/ qnx/ core/ include/ faults/; then \
+	@if grep -rnEi 'latency|throughput|overhead|benchmark|µs|us/' core/report.c core/report.h tests/data/ qnx/ core/ include/ faults/ secpol/; then \
 		echo "ERROR: Section 8 forbidden timing/benchmark token found!" >&2; \
 		exit 1; \
 	fi
@@ -84,6 +84,12 @@ $(BUILD_QNX)/test_client: qnx/test_client.c include/sensor_proto.h | $(BUILD_QNX
 
 $(BUILD_QNX)/demo_client: qnx/demo_client.c include/sensor_proto.h | $(BUILD_QNX)
 	$(QCC) $(QNX_CFLAGS) $< $(QNX_LDFLAGS) -o $@
+
+$(BUILD_QNX)/standin_secpol.bin: secpol/standin.pol | $(BUILD_QNX)
+	secpolcompile -m -p 1 -o $@ $<
+
+secpol: $(BUILD_QNX)/standin_secpol.bin
+	@echo "[secpol] compiled: $<"
 
 qnx: $(QNX_BINS)
 	@echo "[qnx] built: $(QNX_BINS)"

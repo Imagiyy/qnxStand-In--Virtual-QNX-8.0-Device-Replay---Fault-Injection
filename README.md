@@ -2,7 +2,7 @@
 
 **Hardware-free record, replay, and deterministic fault injection for QNX 8.0 Resource Managers.**
 
-> Status: M0/M1 Risk Gate skeleton. Only components verified on target are claimed.
+> Status: Core modules, QNX Resource Managers, test harness, and runtime secpol isolation verified on host (ASan/UBSan) and QEMU x86_64 (QNX SDP 8.0).
 
 ## Target Environment
 
@@ -79,6 +79,31 @@ slay standin; sleep 1; slay -f standin
   --cmd "/tmp/demo_client --robust /dev/sensor0" \
   --report /tmp/pass.html --json /tmp/pass.json --timeout-s 5
 ```
+
+## Runtime Security Policy Isolation (M6d, QNX 8.0)
+
+[standin.pol](secpol/standin.pol) defines least-privilege QNX security types applied **strictly at runtime** (never baked into the boot IFS):
+
+- `standin_t`: confined strictly to attaching `/dev/sensor0` (`allow_attach standin_t { /dev/sensor0 };`) with minimal runtime IPC/timer abilities.
+- `standin_client_t`: permitted to connect to `standin_t` channels without `pathspace`.
+- `standin_denied_t`: denied `pathspace` and denied IPC connections to `standin_t`.
+- `default`: retains full system abilities + `allow_attach default /...;` + `allow_link default /...;` + `derive_type default privsep default;` so SSH (`sshd-auth`), `sensor_real`, and system daemons stay functional.
+
+Compile on host and apply at runtime on target (takes effect until reboot):
+
+```sh
+make secpol
+scp -O build/qnx/standin_secpol.bin "$QNX_TARGET/x86_64/bin/secpolpush" root@<target-ip>:/tmp/
+# On QNX target:
+ln -sPf /tmp/standin_secpol.bin /proc/boot/secpol.bin
+/tmp/secpolpush /tmp/standin_secpol.bin
+secpol -Q   # prints policy id:1
+```
+
+Verified target behavior under active `policy id:1`:
+- Authorized test (`on -T standin_t /tmp/standin test ...`): `verdict=PASS` (`exit 0`, `mismatches=0`).
+- Unauthorized path attach (`on -T standin_t /tmp/standin replay --mount /dev/forbidden0 ...`): `resmgr_attach: Permission denied` (`exit 1`).
+- Unauthorized client (`on -T standin_denied_t /tmp/demo_client --naive /dev/sensor0`): `open(/dev/sensor0) failed errno=1 (Operation not permitted)` (`exit 1`).
 
 ## Prior Art
 

@@ -1,0 +1,54 @@
+# Stand-In M6d Runtime Security Policy (QNX 8.0)
+# Compiled with: secpolcompile -m -p 1 -o build/qnx/standin_secpol.bin secpol/standin.pol
+# Applied ONLY at runtime via secpolpush (never baked into boot IFS).
+
+type default;
+type standin_t;
+type standin_client_t;
+type standin_denied_t;
+
+# Allow QNX OpenSSH privilege separation under runtime policy.
+derive_type default privsep default;
+
+# Keep existing root/system processes in type `default` fully operational.
+allow default self:ability {
+    default_priv
+    nonroot
+    spawn_setuid spawn_setgid setuid setgid getid pathspace reboot cpumode
+    runstate confset rsrcdbmgr session umask event rlimit
+    mem_add mem_phys mem_special mem_global mem_peer mem_lock
+    spawn fork prot_exec wait msg_queue clockset dumper interrupt
+    kpipe_create io trace priority connection schedule signal timer pgrp
+    map_fixed path_trust swap rconstraint child_newapp public_channel
+    aps_root able_create runstate_burst default_timer_tolerance
+    xprocess_query chroot power prot_write_and_exec srandom hyp rlimit_peer
+    channel_connect settypeid
+    mac_policy able_priv xprocess_able xprocess_debug xprocess_mem_read
+    high_resolution_timer untrusted_exec server_monitor sigev_thread privreg
+    mountifs container_create container_destroy container_query setcontainerid
+};
+allow_attach default /...;
+allow_link default /...;
+
+# Stand-In Resource Manager: confined strictly to /dev/sensor0 path attachment
+# and minimal IPC/timer/exec abilities (no root/uid/physmem/io/mountifs/reboot).
+allow_attach standin_t {
+    /dev/sensor0
+};
+allow standin_t self:ability {
+    pathspace public_channel prot_exec map_fixed timer sigev_thread
+    spawn fork wait signal connection pgrp rlimit event channel_connect
+};
+
+# Authorized client type: permitted to connect to standin_t channels (no pathspace).
+allow standin_client_t self:ability {
+    prot_exec map_fixed public_channel timer signal pgrp fork spawn wait rlimit
+    channel_connect
+};
+
+# Unauthorized client type: allowed default/procnto/fs channels only;
+# denied path attachment and denied standin_t IPC channel connections.
+allow standin_denied_t self:ability {
+    prot_exec map_fixed public_channel timer signal pgrp rlimit
+};
+allow standin_denied_t default:channel connect;
