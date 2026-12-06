@@ -14,6 +14,12 @@
 - **Target OS / Toolchain:** QNX SDP 8.0 (`qcc -Vgcc_ntox86_64 -Wall -Wextra -Werror -O2`)
 - **Target VM:** QEMU x86_64
 - **Host Compiler / Python:** `gcc -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined` and Python 3 (stdlib only)
+- **Booting the VM (requires `sudo` on first boot to configure `br0` networking):**
+
+```sh
+bash -c '. ~/qnx800/qnxsdp-env.sh && cd ~/qnx_target && mkqnximage --run=-h'
+```
+
 - **Documented VM access method:** Read the guest NIC address using `ifconfig` on the QEMU serial console, set `TARGET_HOST` and `SCP_HOST` on your host shell, and test with `ssh`:
 
 ```sh
@@ -70,14 +76,13 @@ make secpol      # Compile secpol/standin.pol -> build/qnx/standin_secpol.bin
 
 ### 2. Deploy Artifacts to QEMU x86_64
 
-```sh
-scp -O build/qnx/standin build/qnx/sensor_real build/qnx/standin_proxy \
-  build/qnx/test_client build/qnx/demo_client tests/data/sensor_session.bin \
-  tests/run_ci_suite.sh "root@${SCP_HOST}:/tmp/"
+Use `make deploy` (handles both IPv4 and IPv6 link-local `QNX_IP` values, creates `/tmp/faults` and `/tmp/synth_faults`, and copies all QNX binaries, `tests/data/sensor_session.bin`, `tests/run_ci_suite.sh`, and `faults/*.yaml`):
 
-ssh "root@${TARGET_HOST}" "mkdir -p /tmp/faults /tmp/synth_faults"
-scp -O faults/*.yaml "root@${SCP_HOST}:/tmp/faults/"
+```sh
+make deploy QNX_IP="${TARGET_HOST}"
 ```
+
+*(Note: `make deploy` does not generate `synth_faults/*.yaml` — run Step 6 below before executing `tests/run_ci_suite.sh`.)*
 
 ### 3. M1 Risk Gate Parity Check (Target)
 
@@ -146,9 +151,13 @@ Optional `--llm` mode (labeled `"AI (--llm)"`) invokes an external HTTP endpoint
 
 ### 7. Full Target CI Suite (`tests/run_ci_suite.sh`)
 
+Ensure both Step 2 (`make deploy`) and Step 6 (`tools/ai_fault_gen.py` + `scp` to `/tmp/synth_faults/`) have been run, then execute the suite on the target:
+
 ```sh
 ssh "root@${TARGET_HOST}" "sh /tmp/run_ci_suite.sh"
 ```
+
+Expected summary line: `=== CI SUMMARY: passed=25 failed=0 reports=/tmp/ci_reports ===`.
 
 `tests/run_ci_suite.sh` cleans processes with `slay -f`, checks `pidin` after every case for leftover binaries, stale mounts, or unexpected `REPLY`-blocked threads, validates every checked-in `faults/*.yaml` and synthesized YAML via `--check-faults`, and runs all `standin test` scenarios.
 
