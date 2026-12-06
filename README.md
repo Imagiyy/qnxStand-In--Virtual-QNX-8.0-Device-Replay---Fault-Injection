@@ -17,7 +17,7 @@ disappearing) and check whether your application survives.
 
 ## How this README works: two terminals, one shell rule
 
-You will use **two separate terminals** on your laptop:
+You will use **two separate terminals** on your laptop (**Terminal 1 = VM console, Terminal 2 = everything else**):
 
 | Terminal / Label | Where you are | Shell |
 |---|---|---|
@@ -43,7 +43,7 @@ In Terminal 1, enter `bash` first (press Enter so your prompt becomes `bash-...$
 qcc -V 2>&1 | head
 ```
 
-If `qcc -V` lists compiler targets (including `gcc_ntox86_64`), you are ready.
+Look for `gcc_ntox86_64` in the output — if it appears, you are ready.
 
 ---
 
