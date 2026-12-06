@@ -50,16 +50,17 @@ SCP_HOST="${TARGET_HOST}"
 ssh "root@${TARGET_HOST}" "uname -a"
 ```
 
-**Host-route fallback (if the host bridge does not reach `TARGET_HOST` directly, e.g., AutoIP):**
-
-```sh
-sudo ip route replace "${TARGET_HOST}/32" dev br0
-ssh "root@${TARGET_HOST}" "uname -a"
-```
+**Fallback (check your bridge name with `ip link` — it may differ from `br0`):**
+- **IPv4 address (e.g., AutoIP):** add a direct host route:
+  ```sh
+  sudo ip route replace <ip>/32 dev <bridge>
+  ssh "root@${TARGET_HOST}" "uname -a"
+  ```
+- **IPv6 link-local (`fe80::...`):** no route is needed — just append the `%<bridge>` scope suffix (and bracket `SCP_HOST` for `scp -O`).
 
 *(Note: `mkqnximage --getip` works on DHCP-backed setups, but can fail with `Failed to find address` on AutoIP or isolated bridge setups — so serial-console `ifconfig` is the primary method.)*
 
-**Example (IPv6 link-local over `br0`, observed on QEMU):**
+**Example (IPv6 link-local with `%<bridge>` scope, observed on QEMU using `br0`):**
 
 ```sh
 TARGET_HOST="fe80::5054:ff:fea4:560%br0"
@@ -76,7 +77,7 @@ QNX noname 8.0.0 <build-timestamp> x86pc x86_64
 **If this fails:**
 - `mkqnximage: command not found` or `This script can be sourced only from bash`: always source `qnxsdp-env.sh` from `bash`, not `zsh`.
 - Never copy `output/` while QEMU is running (`mkqnximage --stop` avoids snapshotting mid-write). If `mkqnximage --run=-h` runs inside a non-interactive script that reaps child processes on exit, start QEMU from a persistent terminal/daemon session.
-- `No route to host` or `Connection timed out`: re-check `ifconfig` on the QEMU serial console and apply `sudo ip route replace "${TARGET_HOST}/32" dev br0`, or use the IPv6 link-local example above.
+- `No route to host` or `Connection timed out`: re-check `ifconfig` on the QEMU serial console and `ip link` on the host; for IPv4 run `sudo ip route replace <ip>/32 dev <bridge>`, or for IPv6 link-local use the `%<bridge>` scope suffix with no route.
 
 ---
 

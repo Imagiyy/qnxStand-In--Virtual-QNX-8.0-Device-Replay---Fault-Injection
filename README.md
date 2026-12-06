@@ -22,16 +22,17 @@ SCP_HOST="${TARGET_HOST}"
 ssh "root@${TARGET_HOST}" "uname -a"
 ```
 
-- **Host-route fallback:** If the host bridge (`br0`) does not reach `TARGET_HOST` directly (for example when QNX acquires an AutoIP address), add a host route and retest `ssh`:
-
-```sh
-sudo ip route replace "${TARGET_HOST}/32" dev br0
-ssh "root@${TARGET_HOST}" "uname -a"
-```
+- **Fallback (check your bridge name with `ip link` — it may differ from `br0`):**
+  - **IPv4 address (e.g., AutoIP):** add a direct host route:
+    ```sh
+    sudo ip route replace <ip>/32 dev <bridge>
+    ssh "root@${TARGET_HOST}" "uname -a"
+    ```
+  - **IPv6 link-local (`fe80::...`):** no route is needed — just append the `%<bridge>` scope suffix (and bracket `SCP_HOST` for `scp -O`).
 
 *(Note: `mkqnximage --getip` works on DHCP-backed setups, but can fail with `Failed to find address` on AutoIP or isolated bridge setups — so serial-console `ifconfig` is the primary method.)*
 
-- **Example (IPv6 link-local over `br0`, observed on QEMU):**
+- **Example (IPv6 link-local with `%<bridge>` scope, observed on QEMU using `br0`):**
 
 ```sh
 TARGET_HOST="fe80::5054:ff:fea4:560%br0"
