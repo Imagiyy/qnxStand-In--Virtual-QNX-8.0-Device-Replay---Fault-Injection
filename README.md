@@ -14,16 +14,30 @@
 - **Target OS / Toolchain:** QNX SDP 8.0 (`qcc -Vgcc_ntox86_64 -Wall -Wextra -Werror -O2`)
 - **Target VM:** QEMU x86_64
 - **Host Compiler / Python:** `gcc -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefined` and Python 3 (stdlib only)
-- **Documented VM access method:** Query the running QEMU target IP from your VM build directory after sourcing `qnxsdp-env.sh` via `mkqnximage --getip`:
+- **Documented VM access method:** Read the guest NIC address using `ifconfig` on the QEMU serial console, set `TARGET_HOST` and `SCP_HOST` on your host shell, and test with `ssh`:
 
 ```sh
-TARGET_IP=$(mkqnximage --getip)
-ssh "root@${TARGET_IP}" 'uname -a'
+TARGET_HOST="<vm-ip>"
+SCP_HOST="${TARGET_HOST}"
+ssh "root@${TARGET_HOST}" "uname -a"
 ```
 
-*(If your host bridge setup uses IPv6 link-local addressing instead — for example `fe80::5054:ff:fea4:560%br0` on `br0` — connect with `ssh root@fe80::5054:ff:fea4:560%br0 'uname -a'` and wrap the address in brackets and quotes for `scp -O`, e.g., `'root@[fe80::5054:ff:fea4:560%br0]:/tmp/'`.)*
+- **Host-route fallback:** If the host bridge (`br0`) does not reach `TARGET_HOST` directly (for example when QNX acquires an AutoIP address), add a host route and retest `ssh`:
 
-- **VM-access fallback:** If `mkqnximage --getip` fails or host bridge routes conflict, run `ifconfig` on the QEMU serial console to read the guest IP and add a direct host route (for example `sudo ip route replace <vm-ip>/32 dev br0`).
+```sh
+sudo ip route replace "${TARGET_HOST}/32" dev br0
+ssh "root@${TARGET_HOST}" "uname -a"
+```
+
+*(Note: `mkqnximage --getip` works on DHCP-backed setups, but can fail with `Failed to find address` on AutoIP or isolated bridge setups — so serial-console `ifconfig` is the primary method.)*
+
+- **Example (IPv6 link-local over `br0`, observed on QEMU):**
+
+```sh
+TARGET_HOST="fe80::5054:ff:fea4:560%br0"
+SCP_HOST="[${TARGET_HOST}]"
+ssh "root@${TARGET_HOST}" "uname -a"
+```
 
 ---
 
@@ -56,13 +70,12 @@ make secpol      # Compile secpol/standin.pol -> build/qnx/standin_secpol.bin
 ### 2. Deploy Artifacts to QEMU x86_64
 
 ```sh
-TARGET_IP=$(mkqnximage --getip)
 scp -O build/qnx/standin build/qnx/sensor_real build/qnx/standin_proxy \
   build/qnx/test_client build/qnx/demo_client tests/data/sensor_session.bin \
-  tests/run_ci_suite.sh "root@${TARGET_IP}:/tmp/"
+  tests/run_ci_suite.sh "root@${SCP_HOST}:/tmp/"
 
-ssh "root@${TARGET_IP}" 'mkdir -p /tmp/faults /tmp/synth_faults'
-scp -O faults/*.yaml "root@${TARGET_IP}:/tmp/faults/"
+ssh "root@${TARGET_HOST}" "mkdir -p /tmp/faults /tmp/synth_faults"
+scp -O faults/*.yaml "root@${SCP_HOST}:/tmp/faults/"
 ```
 
 ### 3. M1 Risk Gate Parity Check (Target)
@@ -125,7 +138,7 @@ python3 tools/ai_fault_gen.py \
   --input /tmp/session.jsonl \
   --trace tests/data/sensor_session.bin \
   --out-dir /tmp/synth_faults
-scp -O /tmp/synth_faults/*.yaml "root@${TARGET_IP}:/tmp/synth_faults/"
+scp -O /tmp/synth_faults/*.yaml "root@${SCP_HOST}:/tmp/synth_faults/"
 ```
 
 Optional `--llm` mode (labeled `"AI (--llm)"`) invokes an external HTTP endpoint (`--llm-url` or `STANDIN_LLM_URL`); default mode is purely rule-based trace analysis.
@@ -133,7 +146,7 @@ Optional `--llm` mode (labeled `"AI (--llm)"`) invokes an external HTTP endpoint
 ### 7. Full Target CI Suite (`tests/run_ci_suite.sh`)
 
 ```sh
-ssh "root@${TARGET_IP}" 'sh /tmp/run_ci_suite.sh'
+ssh "root@${TARGET_HOST}" "sh /tmp/run_ci_suite.sh"
 ```
 
 `tests/run_ci_suite.sh` cleans processes with `slay -f`, checks `pidin` after every case for leftover binaries, stale mounts, or unexpected `REPLY`-blocked threads, validates every checked-in `faults/*.yaml` and synthesized YAML via `--check-faults`, and runs all `standin test` scenarios.
@@ -144,7 +157,7 @@ ssh "root@${TARGET_IP}" 'sh /tmp/run_ci_suite.sh'
 
 ```sh
 scp -O build/qnx/standin_secpol.bin "$QNX_TARGET/x86_64/bin/secpolpush" \
-  "root@${TARGET_IP}:/tmp/"
+  "root@${SCP_HOST}:/tmp/"
 
 # On QNX target:
 ln -sPf /tmp/standin_secpol.bin /proc/boot/secpol.bin

@@ -22,7 +22,7 @@ This step-by-step codelab walks through building **Stand-In**, recording a real 
 
 You need:
 - Linux host with **QNX SDP 8.0** installed (`~/qnx800/qnxsdp-env.sh`), `gcc`, and Python 3 (`stdlib` only).
-- A working **QEMU x86_64 QNX 8.0 VM** workspace (`/home/abrar/qnx_target` managed by `mkqnximage`).
+- A working **QEMU x86_64 QNX 8.0 VM** workspace (for example `~/qnx_target` managed by `mkqnximage`).
 
 ### Take a cold VM snapshot before testing
 
@@ -31,22 +31,39 @@ You need:
 ```sh
 bash -c '
 . ~/qnx800/qnxsdp-env.sh
-cd /home/abrar/qnx_target
+cd ~/qnx_target
 mkqnximage --stop
 cp -a output "output_snapshot_$(date +%Y%m%d_%H%M)"
 mkqnximage --run=-h
 '
 ```
 
-### Set VM access variables and verify SSH connectivity
+### Set `TARGET_HOST` and verify SSH connectivity
 
-On bridges where the QNX guest receives AutoIP IPv4 rather than DHCP, `mkqnximage --getip` reports `Failed to find address`, while IPv6 link-local over `br0` connects directly. (If DHCP gives your VM a reachable IPv4 via `mkqnximage --getip`, set both `TARGET_HOST` and `SCP_HOST` to that IPv4 address instead.)
+Read the guest NIC address using `ifconfig` on the QEMU serial console, set `TARGET_HOST` and `SCP_HOST`, and test with `ssh`:
 
 **Command:**
 
 ```sh
+TARGET_HOST="<vm-ip>"
+SCP_HOST="${TARGET_HOST}"
+ssh "root@${TARGET_HOST}" "uname -a"
+```
+
+**Host-route fallback (if the host bridge does not reach `TARGET_HOST` directly, e.g., AutoIP):**
+
+```sh
+sudo ip route replace "${TARGET_HOST}/32" dev br0
+ssh "root@${TARGET_HOST}" "uname -a"
+```
+
+*(Note: `mkqnximage --getip` works on DHCP-backed setups, but can fail with `Failed to find address` on AutoIP or isolated bridge setups — so serial-console `ifconfig` is the primary method.)*
+
+**Example (IPv6 link-local over `br0`, observed on QEMU):**
+
+```sh
 TARGET_HOST="fe80::5054:ff:fea4:560%br0"
-SCP_HOST="[fe80::5054:ff:fea4:560%br0]"
+SCP_HOST="[${TARGET_HOST}]"
 ssh "root@${TARGET_HOST}" "uname -a"
 ```
 
@@ -58,8 +75,8 @@ QNX noname 8.0.0 <build-timestamp> x86pc x86_64
 
 **If this fails:**
 - `mkqnximage: command not found` or `This script can be sourced only from bash`: always source `qnxsdp-env.sh` from `bash`, not `zsh`.
-- Never copy `output/` while QEMU is running (`mkqnximage --stop` avoids snapshotting mid-write).
-- `No route to host` or `mkqnximage --getip` fails: open the QEMU serial console, check the guest NIC with `ifconfig`, add a direct host route on `br0` (`sudo ip route replace <vm-ip>/32 dev br0`), or use IPv6 link-local over `br0` (`fe80::5054:ff:fea4:560%br0`).
+- Never copy `output/` while QEMU is running (`mkqnximage --stop` avoids snapshotting mid-write). If `mkqnximage --run=-h` runs inside a non-interactive script that reaps child processes on exit, start QEMU from a persistent terminal/daemon session.
+- `No route to host` or `Connection timed out`: re-check `ifconfig` on the QEMU serial console and apply `sudo ip route replace "${TARGET_HOST}/32" dev br0`, or use the IPv6 link-local example above.
 
 ---
 
@@ -92,7 +109,7 @@ Followed by `100%` transfer lines for `standin`, `sensor_real`, `standin_proxy`,
 
 **If this fails:**
 - `qcc: not found`: verify `. ~/qnx800/qnxsdp-env.sh` ran in your active `bash` shell (`echo "$QNX_HOST"` is non-empty).
-- `scp` fails with subsystem/sftp error: keep `-O` (legacy SCP protocol; QNX minimal images may omit `sftp-server`). For IPv6 link-local hosts in `scp -O`, keep `SCP_HOST="[fe80::5054:ff:fea4:560%br0]"` bracketed.
+- `scp` fails with subsystem/sftp error: keep `-O` (legacy SCP protocol; QNX minimal images may omit `sftp-server`). If `TARGET_HOST` is an IPv6 address, keep `SCP_HOST="[${TARGET_HOST}]"` bracketed.
 
 ---
 
