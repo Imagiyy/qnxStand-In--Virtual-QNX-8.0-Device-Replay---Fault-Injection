@@ -499,3 +499,55 @@ demo_client: path=naive completed=6/6 status=PASS
 **If this fails (or scope note):**
 - **Scope:** Only processes explicitly launched under `on -T <type>` are confined; `default` stays permissive, and backend `--target` path protection during `standin record` was **not verified**.
 - If the second SSH session is refused after `secpolpush`, do not close your active shell/serial console — reboot the VM to revert cleanly to `policy id:0`, or restore the cold `output_snapshot_*` copy from Step 0.
+
+---
+
+## Step 8: Catch Silent Corrupt & Stale Passes with Output Contracts (`--forbid-substr`, `--expect-substr`)
+
+A naive client that accepts bit-flipped, zeroed, or stale data and exits `0` would pass a naive exit-code check. Use `standin test` output contracts (`--expect-substr`, `--forbid-substr`, `--expect-golden`) with `--guard-validate` to enforce payload integrity:
+
+```sh
+# 1. Naive client exits 0 with corrupt negative ch0 -> caught by --forbid-substr (rc=1, CONTRACT_VIOLATION):
+/tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/corrupt_flip.yaml \
+  --cmd "/tmp/demo_client --naive /dev/sensor0" \
+  --forbid-substr "ch0=-" --eof=error --report /tmp/flip_naive.html
+
+# 2. Guarded client rejects the sample (safety=REJECT_CORRUPT) -> PASS (rc=0):
+/tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/corrupt_flip.yaml \
+  --cmd "/tmp/demo_client --guard-validate /dev/sensor0" \
+  --expect-substr "safety=REJECT_CORRUPT" --forbid-substr "ch0=-" \
+  --eof=error --report /tmp/flip_guarded.html
+```
+
+---
+
+## Step 9: Survive Uncooperative Hangs (`ignore_unblock: true` + `--isolated`)
+
+When a QNX Resource Manager ignores `_PULSE_CODE_UNBLOCK` ([hang_uncoop_read3.yaml](../faults/hang_uncoop_read3.yaml)), `TimerTimeout()` cannot unblock a wedged thread, and even `exit(0)` or `SIGKILL` leaves the process alive until the server replies. `demo_client --isolated` runs blocking I/O in a detached worker process, prints `safety=SAFE_STATE`, and exits `0` on a bounded deadline while `standin test` drains `replay` before reaping:
+
+```sh
+# --robust hits watchdog TIMEOUT (rc=1); --isolated reaches SAFE_STATE (rc=0):
+/tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/hang_uncoop_read3.yaml \
+  --cmd "/tmp/demo_client --isolated /dev/sensor0" \
+  --expect-substr "safety=SAFE_STATE" --eof=error --report /tmp/uncoop_iso.html
+```
+
+---
+
+## Step 10: Fault-Inject a Stock QNX Driver (`devc-ser8250`, `--serial`)
+
+Record `OPEN`, `DEVCTL` (`tcgetattr`/`tcsetattr`), `WRITE`, and `CLOSE` from an unmodified `devc-ser8250` instance on a spare port, slay the real driver so the path is gone, and inject faults (`DEVCTL` `errno`, `WRITE` `hang`, `WRITE` `vanish`):
+
+```sh
+devc-ser8250 -u2 2f8,3 &
+sleep 1
+/tmp/standin record --target /dev/ser2 --mount /dev/ser_rec --out /tmp/ser_cli.bin &
+sleep 1
+/tmp/demo_client --serial --naive /dev/ser_rec
+slay standin; slay -f devc-ser8250
+
+# Naive FAILs vs. Robust PASSes (at-least-once write retry policy):
+/tmp/standin test --trace /tmp/ser_cli.bin --faults /tmp/faults/serial_write_hang.yaml \
+  --cmd "/tmp/demo_client --serial --robust /dev/sensor0" \
+  --eof=error --report /tmp/ser_hang_robust.html
+```

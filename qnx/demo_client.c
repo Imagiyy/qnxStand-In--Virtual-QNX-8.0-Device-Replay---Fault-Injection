@@ -40,9 +40,23 @@ typedef struct demo_guards {
 
 static void print_usage(const char *prog) {
     fprintf(stderr,
-            "Usage: %s [--serial] [--naive | --robust | --isolated | [--guard-timeout] [--guard-retry] "
-            "[--guard-validate] [--guard-reconnect]] [--reads N] [--timeout-ms N] "
-            "[--max-retries N] [--reopen-delay-ms N] [dev_path]\n",
+            "Usage: %s [MODE] [OPTIONS] [dev_path]\n"
+            "\nSensor modes (default dev_path=/dev/sensor0):\n"
+            "  --naive            Blocking read(), no timeout/retry/validation\n"
+            "  --robust           TimerTimeout(REPLY), EINTR/ETIMEDOUT retry, ENODEV/EBADF reopen\n"
+            "  --isolated         Run blocking I/O in a detached worker process (prints safety=SAFE_STATE)\n"
+            "  --guard-timeout    Arm TimerTimeout(SEND|REPLY) before open/read\n"
+            "  --guard-retry      Bounded retry on EAGAIN, EIO, EINTR (and ETIMEDOUT with --guard-timeout)\n"
+            "  --guard-validate   Check size, advancing seq, and [0..5000] mV bounds (prints safety=REJECT_CORRUPT)\n"
+            "  --guard-reconnect  Close and reopen on ENODEV, EBADF, ENOENT\n"
+            "\nSerial mode (for devc-ser8250):\n"
+            "  --serial --naive   open -> tcgetattr -> cfmakeraw/tcsetattr -> write -> close\n"
+            "  --serial --robust  Same with TimerTimeout, bounded retry (at-least-once write), and reopen\n"
+            "\nOptions:\n"
+            "  --reads N            Sample count in sensor modes (default 6)\n"
+            "  --timeout-ms N       Client/supervisor timeout parameter in ms (default 200)\n"
+            "  --max-retries N      Bounded retry limit (default 8)\n"
+            "  --reopen-delay-ms N  Delay between reopen attempts in ms (default 100)\n",
             prog);
 }
 

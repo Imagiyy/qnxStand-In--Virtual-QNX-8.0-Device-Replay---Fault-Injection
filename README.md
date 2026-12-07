@@ -352,6 +352,44 @@ You get a PASS/FAIL banner, a timeline of requests, and fault badges. *(Copying 
 
 ---
 
+## Key Differentiators
+
+### 1. Pure-C Output Contracts (`--expect-substr`, `--forbid-substr`, `--expect-golden`)
+A naive client that accepts corrupted or stale bytes and exits `0` must not pass CI. `standin test` captures client stdout to a bounded temp file (`1 MiB` max; overflow fails rather than truncating) and enforces up to 8 `--expect-substr` / `--forbid-substr` rules or byte-for-byte `--expect-golden` (with optional `--golden-prefix`) checks, reporting `CONTRACT_VIOLATION: <rule>` in HTML/JSON reports:
+
+```sh
+# Naive client exits 0 on bit-flipped/zeroed/stale data -> caught and FAILED:
+/tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/corrupt_flip.yaml \
+  --cmd "/tmp/demo_client --naive /dev/sensor0" \
+  --forbid-substr "ch0=-" --eof=error --report /tmp/flip_naive.html
+
+# Guarded client rejects bad sample (safety=REJECT_CORRUPT) -> PASS:
+/tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/corrupt_flip.yaml \
+  --cmd "/tmp/demo_client --guard-validate /dev/sensor0" \
+  --expect-substr "safety=REJECT_CORRUPT" --forbid-substr "ch0=-" \
+  --eof=error --report /tmp/flip_guarded.html
+```
+
+Independent, combinable client guards in `qnx/demo_client.c`:
+`--guard-timeout` (`_NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY`), `--guard-retry` (`EAGAIN`, `EIO`, `EINTR`, `ETIMEDOUT`), `--guard-validate` (byte count, advancing `seq`, `[0..5000]` mV bounds), and `--guard-reconnect` (`ENODEV`, `EBADF`, `ENOENT`).
+
+### 2. Uncooperative `_NTO_CHF_UNBLOCK` Deadlock Testing (`ignore_unblock` + `--isolated`)
+On QNX Neutrino, a thread `REPLY`-blocked on a server that ignores `_PULSE_CODE_UNBLOCK` keeps the entire process wedged even after `exit(0)` or `SIGKILL` (verified on QNX 8.0 target).
+- `ignore_unblock: true` on `hang` rules ([faults/hang_uncoop_read3.yaml](faults/hang_uncoop_read3.yaml)) leaves the request parked, records `"unblock ignored"` in the HTML/JSON timeline, and keeps serving other clients.
+- `standin test` latches `TIMEOUT`, stops `standin replay` **first** to drain parked `rcvid`s with `MsgError(rcvid, ENODEV)`, and only then reaps the client.
+- `demo_client --isolated` runs blocking I/O in a detached worker process (stdout/stdin redirected to `/dev/null`), prints `safety=SAFE_STATE`, and exits `0` on a bounded deadline:
+
+```sh
+/tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/hang_uncoop_read3.yaml \
+  --cmd "/tmp/demo_client --isolated /dev/sensor0" \
+  --expect-substr "safety=SAFE_STATE" --eof=error --report /tmp/uncoop_iso.html
+```
+
+### 3. Live `devc-ser8250` Stock Serial Fault Injection (`--serial`)
+Records live `OPEN`, `DEVCTL` (`tcgetattr`/`tcsetattr`/`stty`), `WRITE`, and `CLOSE` against a spare `devc-ser8250` port, removes the real driver, and runs `DEVCTL` `errno` ([serial_devctl_errno.yaml](faults/serial_devctl_errno.yaml)), `WRITE` cooperative `hang` ([serial_write_hang.yaml](faults/serial_write_hang.yaml)), and `WRITE` `vanish` ([serial_vanish.yaml](faults/serial_vanish.yaml)) against `--serial --naive` (FAIL) vs. `--serial --robust` (PASS, explicit `at-least-once` write retry policy).
+
+---
+
 ## Part 5. Run the full automated test suite
 
 Make sure Part 3b (deploying binaries and `/tmp/synth_faults/*.yaml`) was run, then execute the target CI suite from Terminal 2:
@@ -363,7 +401,7 @@ It runs every scenario (hang, delay, errno, corrupt, vanish, bad YAML, stock `de
 Expected final summary line:
 
 ```text
-=== CI SUMMARY: passed=25 failed=0 reports=/tmp/ci_reports ===
+=== CI SUMMARY: passed=47 failed=0 reports=/tmp/ci_reports ===
 ```
 
 Some scenarios are *expected to make the client fail* (for example an injected `EIO`).
