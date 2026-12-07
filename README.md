@@ -225,7 +225,7 @@ Copy the URL as plain text. If your paste shows `[ ]` or `( )`, delete them and 
 
 ```bat
 call C:\qnx800\qnxsdp-env.bat
-if not exist standin-qnx git clone [https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git](https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git) standin-qnx
+if not exist standin-qnx git clone -c core.autocrlf=input "https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git" standin-qnx
 cd /d standin-qnx
 cd && dir
 make qnx
