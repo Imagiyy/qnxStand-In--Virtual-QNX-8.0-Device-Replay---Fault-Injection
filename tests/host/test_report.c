@@ -468,6 +468,34 @@ static void test_contract_evaluation_and_rendering(void) {
     free(html);
 }
 
+static void test_junit_xml_rendering_and_escaping(void) {
+    report_data_t pass_d = make_golden_fixture(NULL, 0U);
+    pass_d.passed = true;
+    pass_d.fail_reason = NULL;
+    size_t xlen = 0U;
+    char *xml_pass = report_render_junit_xml(&pass_d, &xlen);
+    assert(xml_pass != NULL && xlen == strlen(xml_pass));
+    assert_section8_clean(xml_pass);
+    assert(strstr(xml_pass, "<testsuites tests=\"1\" failures=\"0\" errors=\"0\">") != NULL);
+    assert(strstr(xml_pass, "<failure") == NULL);
+    assert(strstr(xml_pass, "verdict=PASS") != NULL);
+    free(xml_pass);
+
+    report_data_t fail_d = make_golden_fixture(NULL, 0U);
+    fail_d.passed = false;
+    fail_d.scenario = "demo<1>&\"'";
+    fail_d.fail_reason = "bad <xml> & \"reason\" 'here'";
+    char *xml_fail = report_render_junit_xml(&fail_d, NULL);
+    assert(xml_fail != NULL);
+    assert_section8_clean(xml_fail);
+    assert(strstr(xml_fail, "<testsuites tests=\"1\" failures=\"1\" errors=\"0\">") != NULL);
+    assert(strstr(xml_fail, "demo&lt;1&gt;&amp;&quot;&apos;") != NULL);
+    assert(strstr(xml_fail, "bad &lt;xml&gt; &amp; &quot;reason&quot; &apos;here&apos;") != NULL);
+    assert(report_write_junit_xml_file("build/host/tmp_junit_test.xml", &fail_d) == 0);
+    (void)remove("build/host/tmp_junit_test.xml");
+    free(xml_fail);
+}
+
 int main(void) {
     test_golden_files();
     test_fail_banner_and_escaping();
@@ -475,6 +503,7 @@ int main(void) {
     test_verdict_evaluation();
     test_stats_roundtrip();
     test_contract_evaluation_and_rendering();
+    test_junit_xml_rendering_and_escaping();
     printf("test_report: all tests passed\n");
     return 0;
 }

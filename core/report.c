@@ -181,6 +181,39 @@ static void sb_html_str(strbuf_t *sb, const char *s) {
     }
 }
 
+static void sb_xml_str(strbuf_t *sb, const char *s) {
+    if (s == NULL) {
+        return;
+    }
+    for (const unsigned char *p = (const unsigned char *)s; *p != '\0'; p++) {
+        unsigned char c = *p;
+        switch (c) {
+        case '&':
+            sb_puts(sb, "&amp;");
+            break;
+        case '<':
+            sb_puts(sb, "&lt;");
+            break;
+        case '>':
+            sb_puts(sb, "&gt;");
+            break;
+        case '"':
+            sb_puts(sb, "&quot;");
+            break;
+        case '\'':
+            sb_puts(sb, "&apos;");
+            break;
+        default:
+            if (c < 0x20U && c != '\t' && c != '\n' && c != '\r') {
+                sb_putc(sb, ' ');
+            } else {
+                sb_putc(sb, (char)c);
+            }
+            break;
+        }
+    }
+}
+
 static const char *safe_str(const char *s) {
     return (s != NULL) ? s : "";
 }
@@ -708,6 +741,89 @@ int report_write_json_file(const char *path, const report_data_t *data) {
 int report_write_html_file(const char *path, const report_data_t *data) {
     size_t len = 0U;
     char *buf = report_render_html(data, &len);
+    return write_rendered_file(path, buf, len);
+}
+
+char *report_render_junit_xml(const report_data_t *data, size_t *out_len) {
+    if (data == NULL) {
+        return NULL;
+    }
+    strbuf_t sb;
+    sb_init(&sb);
+
+    const char *scenario =
+        (data->scenario != NULL && data->scenario[0] != '\0')
+            ? data->scenario
+            : "standin";
+    int failures = data->passed ? 0 : 1;
+
+    sb_puts(&sb, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    sb_printf(&sb, "<testsuites tests=\"1\" failures=\"%d\" errors=\"0\">\n",
+              failures);
+    sb_puts(&sb, "  <testsuite name=\"");
+    sb_xml_str(&sb, scenario);
+    sb_printf(&sb, "\" tests=\"1\" failures=\"%d\" errors=\"0\">\n",
+              failures);
+    sb_puts(&sb, "    <testcase classname=\"standin\" name=\"");
+    sb_xml_str(&sb, scenario);
+    sb_puts(&sb, "\">\n");
+
+    if (!data->passed) {
+        const char *reason =
+            (data->fail_reason != NULL && data->fail_reason[0] != '\0')
+                ? data->fail_reason
+                : "scenario failed";
+        sb_puts(&sb, "      <failure message=\"");
+        sb_xml_str(&sb, reason);
+        sb_puts(&sb, "\" type=\"StandInFailure\">");
+        sb_xml_str(&sb, reason);
+        sb_puts(&sb, "\ncommand: ");
+        sb_xml_str(&sb, safe_str(data->command));
+        sb_printf(&sb, "\nclient_exit: %d\nmismatches: %llu\nunblocks: %llu\n"
+                  "drained: %llu\nfaults_injected: %llu",
+                  data->client_exit_code,
+                  (unsigned long long)data->counters.mismatches,
+                  (unsigned long long)data->counters.unblocks,
+                  (unsigned long long)data->counters.drained,
+                  (unsigned long long)data->counters.faults_injected);
+        sb_puts(&sb, "</failure>\n");
+    }
+
+    sb_puts(&sb, "      <system-out>");
+    sb_printf(&sb,
+              "verdict=%s requests_served=%llu mismatches=%llu "
+              "faults_injected=%llu unblocks=%llu drained=%llu "
+              "vanishes=%llu recoveries=%llu",
+              data->passed ? "PASS" : "FAIL",
+              (unsigned long long)data->counters.requests_served,
+              (unsigned long long)data->counters.mismatches,
+              (unsigned long long)data->counters.faults_injected,
+              (unsigned long long)data->counters.unblocks,
+              (unsigned long long)data->counters.drained,
+              (unsigned long long)data->counters.vanishes,
+              (unsigned long long)data->counters.recoveries);
+    sb_puts(&sb, "</system-out>\n");
+    sb_puts(&sb, "    </testcase>\n  </testsuite>\n</testsuites>\n");
+
+    if (sb.failed) {
+        sb_free(&sb);
+        return NULL;
+    }
+    if (out_len != NULL) {
+        *out_len = sb.len;
+    }
+    return sb.data;
+}
+
+int report_write_junit_xml(FILE *fp, const report_data_t *data) {
+    size_t len = 0U;
+    char *buf = report_render_junit_xml(data, &len);
+    return write_rendered(fp, buf, len);
+}
+
+int report_write_junit_xml_file(const char *path, const report_data_t *data) {
+    size_t len = 0U;
+    char *buf = report_render_junit_xml(data, &len);
     return write_rendered_file(path, buf, len);
 }
 

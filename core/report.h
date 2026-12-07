@@ -89,19 +89,22 @@ const char *report_op_name(uint8_t op);
 const char *report_fault_action_name(fault_action_t action);
 
 /*
- * Allocate and render deterministic JSON or HTML report strings.
+ * Allocate and render deterministic JSON, HTML, or JUnit XML report strings.
  * Caller must free() the returned buffer. Returns NULL on error.
  */
 char *report_render_json(const report_data_t *data, size_t *out_len);
 char *report_render_html(const report_data_t *data, size_t *out_len);
+char *report_render_junit_xml(const report_data_t *data, size_t *out_len);
 
-/* Stream rendered JSON or HTML report to an open FILE*. Returns 0 or -1. */
+/* Stream rendered JSON, HTML, or JUnit XML report to an open FILE*. Returns 0 or -1. */
 int report_write_json(FILE *fp, const report_data_t *data);
 int report_write_html(FILE *fp, const report_data_t *data);
+int report_write_junit_xml(FILE *fp, const report_data_t *data);
 
-/* Write rendered JSON or HTML report to path. Returns 0 or -1. */
+/* Write rendered JSON, HTML, or JUnit XML report to path. Returns 0 or -1. */
 int report_write_json_file(const char *path, const report_data_t *data);
 int report_write_html_file(const char *path, const report_data_t *data);
+int report_write_junit_xml_file(const char *path, const report_data_t *data);
 
 typedef struct report_stats {
     report_counters_t       counters;
