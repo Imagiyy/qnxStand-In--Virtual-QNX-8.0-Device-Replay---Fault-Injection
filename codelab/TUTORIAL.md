@@ -571,7 +571,7 @@ When a QNX Resource Manager ignores `_PULSE_CODE_UNBLOCK` ([hang_uncoop_read3.ya
 
 ## Step 11: Fault-Inject a Stock QNX Driver (`devc-ser8250`, `--serial`)
 
-Record `OPEN`, `DEVCTL` (`tcgetattr`/`tcsetattr`), `WRITE`, and `CLOSE` from a spare `devc-ser8250` instance (creates `/dev/ser3` if `/dev/ser2` already exists from boot, or `/dev/ser2` otherwise), kill only that spare driver PID so `/dev/ser1` console stays alive and the recorded path is gone, and inject faults (`DEVCTL` `errno`, `WRITE` `hang`, `WRITE` `vanish`):
+Record `OPEN`, `DEVCTL` (`tcgetattr`/`tcsetattr`), `WRITE`, and `CLOSE` from a spare `devc-ser8250` instance (creates `/dev/ser3` if `/dev/ser2` already exists from boot, or `/dev/ser2` otherwise; no `read()` is exercised on serial because QEMU's 16550A emulation does not loop transmitted bytes back to RX under `DCMD_CHR_SERCTL`), kill only that spare driver PID so `/dev/ser1` console stays alive and the recorded path is gone, and inject faults (`DEVCTL` `errno`, `WRITE` `hang`, `WRITE` `vanish`):
 
 ```sh
 devc-ser8250 -u2 2f8,3 &

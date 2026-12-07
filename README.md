@@ -409,7 +409,7 @@ On QNX Neutrino, a thread `REPLY`-blocked on a server that ignores `_PULSE_CODE_
 ```
 
 ### 3. Live `devc-ser8250` Stock Serial Fault Injection (`--serial`)
-Records live `OPEN`, `DEVCTL` (`tcgetattr`/`tcsetattr`/`stty`), `WRITE`, and `CLOSE` against a spare `devc-ser8250` port, removes the real driver, and runs `DEVCTL` `errno` ([serial_devctl_errno.yaml](faults/serial_devctl_errno.yaml)), `WRITE` cooperative `hang` ([serial_write_hang.yaml](faults/serial_write_hang.yaml)), and `WRITE` `vanish` ([serial_vanish.yaml](faults/serial_vanish.yaml)) against `--serial --naive` (FAIL) vs. `--serial --robust` (PASS, explicit `at-least-once` write retry policy).
+Records live `OPEN`, `DEVCTL` (`tcgetattr`/`tcsetattr`/`stty`), `WRITE`, and `CLOSE` against a spare `devc-ser8250` port (no `read()` is exercised on serial; QEMU's 16550A does not loop TX back to RX), removes the real driver, and runs `DEVCTL` `errno` ([serial_devctl_errno.yaml](faults/serial_devctl_errno.yaml)), `WRITE` cooperative `hang` ([serial_write_hang.yaml](faults/serial_write_hang.yaml)), and `WRITE` `vanish` ([serial_vanish.yaml](faults/serial_vanish.yaml)) against `--serial --naive` (FAIL) vs. `--serial --robust` (PASS, explicit `at-least-once` write retry policy).
 
 ---
 
