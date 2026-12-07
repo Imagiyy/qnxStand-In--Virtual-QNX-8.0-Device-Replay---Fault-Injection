@@ -2,10 +2,12 @@
  * standin_host.c - Host-side utility exposing core/ trace dumper and fault
  * config checker under Linux gcc (ASan + UBSan) for host tools and CI tests.
  */
+#include <getopt.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "fault_cfg.h"
+#include "standin_version.h"
 #include "trace.h"
 
 static const char *op_str(uint8_t op) {
@@ -21,26 +23,43 @@ static const char *op_str(uint8_t op) {
 
 static void print_usage(const char *prog) {
     fprintf(stderr,
+            "%s %s\n"
             "Usage:\n"
             "  %s dump --trace <trace.bin> [--json]\n"
-            "  %s check-faults --trace <trace.bin> --faults <faults.yaml>\n",
-            prog, prog);
+            "  %s check-faults --trace <trace.bin> --faults <faults.yaml>\n"
+            "  %s --version | --help\n",
+            prog, STANDIN_VERSION, prog, prog, prog);
 }
 
 static int cmd_dump(int argc, char **argv) {
     const char *trace_path = NULL;
     bool json_mode = false;
 
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) {
-            trace_path = argv[++i];
-        } else if (strcmp(argv[i], "--json") == 0) {
+    static const struct option k_dump_opts[] = {
+        {"trace", required_argument, NULL, 't'},
+        {"json",  no_argument,       NULL, 'j'},
+        {"help",  no_argument,       NULL, 'h'},
+        {NULL,    0,                 NULL,  0}
+    };
+    optind = 1;
+    opterr = 0;
+    int ch;
+    while ((ch = getopt_long(argc, argv, "t:jh", k_dump_opts, NULL)) != -1) {
+        switch (ch) {
+        case 't':
+            trace_path = optarg;
+            break;
+        case 'j':
             json_mode = true;
-        } else {
+            break;
+        case 'h':
+            print_usage("standin_host");
+            return 0;
+        default:
             return 2;
         }
     }
-    if (trace_path == NULL) {
+    if (optind < argc || trace_path == NULL) {
         return 2;
     }
 
@@ -99,16 +118,31 @@ static int cmd_check_faults(int argc, char **argv) {
     const char *trace_path = NULL;
     const char *faults_path = NULL;
 
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--trace") == 0 && i + 1 < argc) {
-            trace_path = argv[++i];
-        } else if (strcmp(argv[i], "--faults") == 0 && i + 1 < argc) {
-            faults_path = argv[++i];
-        } else {
+    static const struct option k_cf_opts[] = {
+        {"trace",  required_argument, NULL, 't'},
+        {"faults", required_argument, NULL, 'f'},
+        {"help",   no_argument,       NULL, 'h'},
+        {NULL,     0,                 NULL,  0}
+    };
+    optind = 1;
+    opterr = 0;
+    int ch;
+    while ((ch = getopt_long(argc, argv, "t:f:h", k_cf_opts, NULL)) != -1) {
+        switch (ch) {
+        case 't':
+            trace_path = optarg;
+            break;
+        case 'f':
+            faults_path = optarg;
+            break;
+        case 'h':
+            print_usage("standin_host");
+            return 0;
+        default:
             return 2;
         }
     }
-    if (trace_path == NULL || faults_path == NULL) {
+    if (optind < argc || trace_path == NULL || faults_path == NULL) {
         return 2;
     }
 
@@ -135,6 +169,14 @@ int main(int argc, char **argv) {
     if (argc < 2) {
         print_usage(argv[0]);
         return 2;
+    }
+    if (strcmp(argv[1], "-V") == 0 || strcmp(argv[1], "--version") == 0) {
+        printf("standin_host %s\n", STANDIN_VERSION);
+        return 0;
+    }
+    if (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
+        print_usage(argv[0]);
+        return 0;
     }
     if (strcmp(argv[1], "dump") == 0) {
         int rc = cmd_dump(argc - 1, argv + 1);

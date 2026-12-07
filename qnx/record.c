@@ -43,6 +43,9 @@ typedef struct record_ocb record_ocb_t;
 
 #include <sys/dispatch.h>
 
+#include "fwd_common.h"
+#include "qnx_log.h"
+#include "standin_version.h"
 #include "trace.h"
 
 #define UNUSED(x) ((void)(x))
@@ -76,7 +79,8 @@ static struct timespec g_prev_ts;
 static bool g_has_prev_ts = false;
 
 static atomic_uint_fast32_t g_next_ocb_id = 1;
-static atomic_uint_fast64_t g_timeout_count = 0;
+static uint16_t g_trace_version = TRACE_VERSION;
+static mode_t g_dev_mode = 0660;
 
 static record_tls_buf_t *record_get_tls(void) {
     record_tls_buf_t *tls = pthread_getspecific(g_tls_key);
@@ -95,26 +99,16 @@ static record_tls_buf_t *record_get_tls(void) {
     return tls;
 }
 
-static void arm_backend_timeout(uint64_t timeout_ns) {
-    if (timeout_ns == 0ULL) {
-        return;
-    }
-    struct sigevent ev;
-    SIGEV_UNBLOCK_INIT(&ev);
-    (void)TimerTimeout(CLOCK_MONOTONIC,
-                       _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
-                       &ev, &timeout_ns, NULL);
-}
-
-static void disarm_backend_timeout(void) {
-    (void)TimerTimeout(CLOCK_MONOTONIC, 0U, NULL, NULL, NULL);
-}
+static atomic_uint_fast64_t g_timeout_count = 0;
 
 static void note_timeout(const char *op_name, uint32_t extra) {
     uint64_t count = atomic_fetch_add(&g_timeout_count, 1ULL) + 1ULL;
     fprintf(stderr,
             "standin record: backend timeout during %s (extra=0x%x, total=%llu)\n",
             op_name, extra, (unsigned long long)count);
+    qnx_log_msg(SLOG2_WARNING,
+                "standin record: backend timeout during %s (extra=0x%x, total=%llu)",
+                op_name, extra, (unsigned long long)count);
 }
 
 static uint64_t timespec_diff_ns(const struct timespec *a,
@@ -164,25 +158,6 @@ static void record_append_trace(uint8_t op, uint32_t ocb_id,
     pthread_mutex_unlock(&g_trace_lock);
 }
 
-static int record_oflag_from_ioflag(uint32_t ioflag, uint16_t subtype) {
-    uint32_t acc = ioflag & _IO_FLAG_MASK;
-    int oflag;
-
-    if ((acc & (_IO_FLAG_RD | _IO_FLAG_WR)) == (_IO_FLAG_RD | _IO_FLAG_WR)) {
-        oflag = O_RDWR;
-    } else if ((acc & _IO_FLAG_WR) != 0U) {
-        oflag = O_WRONLY;
-    } else {
-        oflag = O_RDONLY;
-    }
-
-    if ((ioflag & O_NONBLOCK) != 0U || subtype == _IO_CONNECT_COMBINE_CLOSE) {
-        oflag |= O_NONBLOCK;
-    }
-    oflag |= O_CLOEXEC;
-    return oflag;
-}
-
 static record_ocb_t *record_ocb_calloc(resmgr_context_t *ctp,
                                        IOFUNC_ATTR_T *attr) {
     UNUSED(ctp);
@@ -211,10 +186,10 @@ static void record_ocb_free(record_ocb_t *ocb) {
         return;
     }
     if (ocb->backend_fd >= 0) {
-        arm_backend_timeout(g_backend_timeout_ns);
+        fwd_arm_backend_timeout(g_backend_timeout_ns);
         int rc = close(ocb->backend_fd);
         int cl_err = errno;
-        disarm_backend_timeout();
+        fwd_disarm_backend_timeout();
 
         if (rc < 0 && cl_err == ETIMEDOUT) {
             note_timeout("close", ocb->ocb_id);
@@ -235,12 +210,12 @@ static int record_io_open(resmgr_context_t *ctp, io_open_t *msg,
         return _RESMGR_ERRNO(ENOMEM);
     }
 
-    int oflag = record_oflag_from_ioflag(msg->connect.ioflag,
-                                         msg->connect.subtype);
-    arm_backend_timeout(g_backend_timeout_ns);
+    int oflag = fwd_oflag_from_ioflag(msg->connect.ioflag,
+                                      msg->connect.subtype);
+    fwd_arm_backend_timeout(g_backend_timeout_ns);
     int bfd = open(g_target_path, oflag);
     int open_err = errno;
-    disarm_backend_timeout();
+    fwd_disarm_backend_timeout();
 
     if (bfd < 0) {
         int err = (open_err != 0) ? open_err : EIO;
@@ -258,9 +233,9 @@ static int record_io_open(resmgr_context_t *ctp, io_open_t *msg,
 
     int status = iofunc_open_default(ctp, msg, attr, extra);
     if (tls->pending_backend_fd >= 0) {
-        arm_backend_timeout(g_backend_timeout_ns);
+        fwd_arm_backend_timeout(g_backend_timeout_ns);
         (void)close(tls->pending_backend_fd);
-        disarm_backend_timeout();
+        fwd_disarm_backend_timeout();
         tls->pending_backend_fd = -1;
         tls->pending_ocb_id = 0U;
     }
@@ -334,10 +309,10 @@ static int record_io_read(resmgr_context_t *ctp, io_read_t *msg,
         return _RESMGR_ERRNO(ENOMEM);
     }
 
-    arm_backend_timeout(g_backend_timeout_ns);
+    fwd_arm_backend_timeout(g_backend_timeout_ns);
     ssize_t nread = read(ocb->backend_fd, tls->reply_buf, nbytes);
     int rd_err = errno;
-    disarm_backend_timeout();
+    fwd_disarm_backend_timeout();
 
     if (nread < 0) {
         int err = (rd_err != 0) ? rd_err : EIO;
@@ -427,10 +402,10 @@ static int record_io_write(resmgr_context_t *ctp, io_write_t *msg,
         return _RESMGR_ERRNO(EFAULT);
     }
 
-    arm_backend_timeout(g_backend_timeout_ns);
+    fwd_arm_backend_timeout(g_backend_timeout_ns);
     ssize_t nwritten = write(ocb->backend_fd, tls->reply_buf, (size_t)rbytes);
     int wr_err = errno;
-    disarm_backend_timeout();
+    fwd_disarm_backend_timeout();
 
     if (nwritten < 0) {
         int err = (wr_err != 0) ? wr_err : EIO;
@@ -522,9 +497,9 @@ static int record_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
     void *dev_arg = (nbytes > 0U) ? (void *)payload : NULL;
     int dev_info = 0;
 
-    arm_backend_timeout(g_backend_timeout_ns);
+    fwd_arm_backend_timeout(g_backend_timeout_ns);
     int dc_rc = devctl(ocb->backend_fd, dcmd, dev_arg, nbytes, &dev_info);
-    disarm_backend_timeout();
+    fwd_disarm_backend_timeout();
 
     if (dc_rc != EOK) {
         if (dc_rc == ETIMEDOUT) {
@@ -561,7 +536,7 @@ static int record_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
 static void print_record_usage(void) {
     fprintf(stderr,
             "Usage: standin record --target <path> --mount <path> --out <trace.bin> "
-            "[--timeout-ms <ms>] [-v]\n");
+            "[--timeout-ms <ms>] [--crc] [--mode <octal>] [-v]\n");
 }
 
 int standin_record_main(int argc, char **argv) {
@@ -578,8 +553,15 @@ int standin_record_main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--timeout-ms") == 0 && i + 1 < argc) {
             unsigned long ms = strtoul(argv[++i], NULL, 10);
             g_backend_timeout_ns = (uint64_t)ms * 1000000ULL;
+        } else if (strcmp(argv[i], "--crc") == 0) {
+            g_trace_version = TRACE_VERSION_CRC;
+        } else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
+            g_dev_mode = (mode_t)strtoul(argv[++i], NULL, 8);
         } else if (strcmp(argv[i], "-v") == 0) {
             g_verbose = true;
+        } else if (strcmp(argv[i], "-V") == 0 || strcmp(argv[i], "--version") == 0) {
+            printf("standin %s\n", STANDIN_VERSION);
+            return 0;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_record_usage();
             return 0;
@@ -594,12 +576,15 @@ int standin_record_main(int argc, char **argv) {
         return 2;
     }
 
+    qnx_log_init("standin_record");
+
     struct timespec wall_ts;
     (void)clock_gettime(CLOCK_REALTIME, &wall_ts);
     uint64_t wall_ns = (uint64_t)wall_ts.tv_sec * 1000000000ULL +
                        (uint64_t)wall_ts.tv_nsec;
 
-    trace_status_t tst = trace_writer_open(&g_writer, out_path, wall_ns);
+    trace_status_t tst = trace_writer_open_version(&g_writer, out_path, wall_ns,
+                                                   g_trace_version);
     if (tst != TRACE_OK) {
         fprintf(stderr, "standin record: failed to open trace %s (%d)\n",
                 out_path, (int)tst);
@@ -661,7 +646,7 @@ int standin_record_main(int argc, char **argv) {
     mount.funcs = &ocb_funcs;
 
     iofunc_attr_t attr;
-    iofunc_attr_init(&attr, S_IFCHR | 0666, NULL, NULL);
+    iofunc_attr_init(&attr, S_IFCHR | g_dev_mode, NULL, NULL);
     attr.mount = &mount;
 
     int resmgr_id = resmgr_attach(dpp, &resmgr_attr, mount_path,
@@ -710,13 +695,18 @@ int standin_record_main(int argc, char **argv) {
     }
 
     fprintf(stderr,
-            "standin record: %s -> %s (trace=%s, timeout=%llums)\n",
-            mount_path, g_target_path, out_path,
+            "standin record: %s -> %s (trace=%s, v=%u, mode=%04o, timeout=%llums)\n",
+            mount_path, g_target_path, out_path, (unsigned)g_trace_version,
+            (unsigned)g_dev_mode,
             (unsigned long long)(g_backend_timeout_ns / 1000000ULL));
+    qnx_log_msg(SLOG2_INFO, "standin record: %s -> %s (v=%u)",
+                mount_path, g_target_path, (unsigned)g_trace_version);
 
     int sig = 0;
     (void)sigwait(&sigset, &sig);
     fprintf(stderr, "standin record: signal %d received, closing trace\n", sig);
+    qnx_log_msg(SLOG2_INFO, "standin record: signal %d received, closing trace",
+                sig);
 
     resmgr_detach(dpp, resmgr_id, _RESMGR_DETACH_ALL | _RESMGR_DETACH_CLOSE);
     thread_pool_destroy(tpp);
@@ -732,9 +722,11 @@ int standin_record_main(int argc, char **argv) {
         if (tst != TRACE_OK) {
             fprintf(stderr, "standin record: trace_writer_close failed (%d)\n",
                     (int)tst);
+            qnx_log_shutdown();
             return 1;
         }
     }
 
+    qnx_log_shutdown();
     return 0;
 }

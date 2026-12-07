@@ -30,6 +30,20 @@
 #include "matcher.h"
 #include "report.h"
 #include "sensor_proto.h"
+#include "standin_version.h"
+
+static void cleanup_test_tmp(const char *tmp_dir, const char *stats_path,
+                             const char *stdout_path) {
+    if (stdout_path != NULL && stdout_path[0] != '\0') {
+        (void)unlink(stdout_path);
+    }
+    if (stats_path != NULL && stats_path[0] != '\0') {
+        (void)unlink(stats_path);
+    }
+    if (tmp_dir != NULL && tmp_dir[0] != '\0') {
+        (void)rmdir(tmp_dir);
+    }
+}
 
 static volatile sig_atomic_t g_watchdog_fired = 0;
 
@@ -42,8 +56,9 @@ static void print_test_usage(void) {
     fprintf(stderr,
             "Usage: standin test --trace <trace.bin> --faults <faults.yaml> "
             "--cmd \"<client>\" --report <out.html> [--json <out.json>] "
-            "[--standin-bin <path>] [--mount <path>] [--eof wrap|zero|error] "
-            "[--match relaxed|strict] [--extra-opens reuse|enodev] "
+            "[--junit <out.xml>] [--standin-bin <path>] [--mount <path>] "
+            "[--eof wrap|zero|error] [--match relaxed|strict] "
+            "[--extra-opens reuse|enodev] "
             "[--on-mismatch default|enosys|einval] "
             "[--expect-substr <s>] [--forbid-substr <s>] "
             "[--expect-golden <path>] [--golden-prefix <p>] "
@@ -261,6 +276,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     const char *cmd_str = NULL;
     const char *report_path = NULL;
     const char *json_path = NULL;
+    const char *junit_path = NULL;
     const char *standin_bin = NULL;
     const char *mount_path = SENSOR_PROXY_PATH;
     const char *eof_opt = NULL;
@@ -289,6 +305,8 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
             report_path = val;
         } else if ((val = opt_val(argc, argv, &i, "--json")) != NULL) {
             json_path = val;
+        } else if ((val = opt_val(argc, argv, &i, "--junit")) != NULL) {
+            junit_path = val;
         } else if ((val = opt_val(argc, argv, &i, "--standin-bin")) != NULL) {
             if (val[0] == '\0') {
                 print_test_usage();
@@ -370,6 +388,9 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
             timeout_s = (uint32_t)v;
         } else if (strcmp(argv[i], "-v") == 0) {
             verbose = true;
+        } else if (strcmp(argv[i], "-V") == 0 || strcmp(argv[i], "--version") == 0) {
+            printf("standin %s\n", STANDIN_VERSION);
+            return 0;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_test_usage();
             return 0;
@@ -446,15 +467,18 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
                 self_exe, exe_src);
     }
 
+    char tmp_dir[] = "/tmp/standin_test_XXXXXX";
+    if (mkdtemp(tmp_dir) == NULL) {
+        perror("standin test: mkdtemp");
+        free(golden_buf);
+        return 2;
+    }
+
     char stats_path[256];
-    snprintf(stats_path, sizeof(stats_path),
-             "/tmp/standin_test_stats_%ld.txt", (long)getpid());
-    (void)unlink(stats_path);
+    snprintf(stats_path, sizeof(stats_path), "%s/stats.txt", tmp_dir);
 
     char stdout_path[256];
-    snprintf(stdout_path, sizeof(stdout_path),
-             "/tmp/standin_test_stdout_%ld.txt", (long)getpid());
-    (void)unlink(stdout_path);
+    snprintf(stdout_path, sizeof(stdout_path), "%s/stdout.txt", tmp_dir);
 
     const char *rargv[24];
     int rargc = 0;
@@ -492,6 +516,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     pid_t replay_pid = fork();
     if (replay_pid < 0) {
         perror("standin test: fork replay");
+        cleanup_test_tmp(tmp_dir, stats_path, stdout_path);
         free(golden_buf);
         return 2;
     }
@@ -509,7 +534,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
         pid_t w = waitpid(replay_pid, &rst, WNOHANG);
         if (w == replay_pid || w < 0) {
             fprintf(stderr, "standin test: replay failed to start\n");
-            (void)unlink(stats_path);
+            cleanup_test_tmp(tmp_dir, stats_path, stdout_path);
             free(golden_buf);
             return 2;
         }
@@ -522,7 +547,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     if (!mounted) {
         fprintf(stderr, "standin test: mount '%s' never appeared\n", mount_path);
         (void)stop_and_reap_replay(replay_pid, NULL);
-        (void)unlink(stats_path);
+        cleanup_test_tmp(tmp_dir, stats_path, stdout_path);
         free(golden_buf);
         return 2;
     }
@@ -536,17 +561,17 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     if (sigaction(SIGALRM, &sa_new, &sa_old) != 0) {
         perror("standin test: sigaction");
         (void)stop_and_reap_replay(replay_pid, NULL);
-        (void)unlink(stats_path);
+        cleanup_test_tmp(tmp_dir, stats_path, stdout_path);
         free(golden_buf);
         return 2;
     }
 
-    int out_fd = open(stdout_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    int out_fd = open(stdout_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (out_fd < 0) {
         perror("standin test: open stdout capture");
         (void)sigaction(SIGALRM, &sa_old, NULL);
         (void)stop_and_reap_replay(replay_pid, NULL);
-        (void)unlink(stats_path);
+        cleanup_test_tmp(tmp_dir, stats_path, stdout_path);
         free(golden_buf);
         return 2;
     }
@@ -556,10 +581,9 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     if (client_pid < 0) {
         perror("standin test: fork client");
         close(out_fd);
-        (void)unlink(stdout_path);
         (void)sigaction(SIGALRM, &sa_old, NULL);
         (void)stop_and_reap_replay(replay_pid, NULL);
-        (void)unlink(stats_path);
+        cleanup_test_tmp(tmp_dir, stats_path, stdout_path);
         free(golden_buf);
         return 2;
     }
@@ -614,8 +638,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
             (void)terminate_process_group(client_pid, NULL, NULL);
         }
         fprintf(stderr, "standin test: replay exited prematurely\n");
-        (void)unlink(stdout_path);
-        (void)unlink(stats_path);
+        cleanup_test_tmp(tmp_dir, stats_path, stdout_path);
         free(golden_buf);
         return 2;
     }
@@ -634,8 +657,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
             (void)terminate_process_group(client_pid, NULL, NULL);
         }
         fprintf(stderr, "standin test: replay failed clean shutdown\n");
-        (void)unlink(stdout_path);
-        (void)unlink(stats_path);
+        cleanup_test_tmp(tmp_dir, stats_path, stdout_path);
         free(golden_buf);
         return 2;
     }
@@ -676,11 +698,10 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
 
     report_stats_t stats;
     int read_rc = report_read_stats_file(stats_path, &stats);
-    (void)unlink(stats_path);
     if (read_rc != 0) {
         fprintf(stderr, "standin test: failed reading stats from '%s'\n",
                 stats_path);
-        (void)unlink(stdout_path);
+        cleanup_test_tmp(tmp_dir, stats_path, stdout_path);
         free(golden_buf);
         return 2;
     }
@@ -693,7 +714,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
         int s_rc = read_bounded_file(stdout_path, REPORT_MAX_STDOUT_BYTES,
                                      &stdout_buf, &stdout_len,
                                      &stdout_overflowed);
-        (void)unlink(stdout_path);
+        cleanup_test_tmp(tmp_dir, stats_path, stdout_path);
         if (s_rc != 0) {
             fprintf(stderr, "standin test: failed reading client stdout '%s'\n",
                     stdout_path);
@@ -702,7 +723,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
             return 2;
         }
     } else {
-        (void)unlink(stdout_path);
+        cleanup_test_tmp(tmp_dir, stats_path, stdout_path);
     }
 
     char fail_reason[256];
@@ -756,6 +777,13 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
         report_write_json_file(json_path, &rdata) != 0) {
         fprintf(stderr, "standin test: failed writing JSON report '%s'\n",
                 json_path);
+        report_stats_free(&stats);
+        return 2;
+    }
+    if (junit_path != NULL &&
+        report_write_junit_xml_file(junit_path, &rdata) != 0) {
+        fprintf(stderr, "standin test: failed writing JUnit XML report '%s'\n",
+                junit_path);
         report_stats_free(&stats);
         return 2;
     }

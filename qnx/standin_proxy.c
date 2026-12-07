@@ -45,6 +45,8 @@ typedef struct proxy_ocb proxy_ocb_t;
 
 #include <sys/dispatch.h>
 
+#include "fwd_common.h"
+
 #define UNUSED(x) ((void)(x))
 
 #define PROXY_DEFAULT_TARGET     "/dev/sensor_real"
@@ -85,45 +87,11 @@ static proxy_tls_buf_t *proxy_get_tls(void) {
     return tls;
 }
 
-static void arm_backend_timeout(uint64_t timeout_ns) {
-    if (timeout_ns == 0ULL) {
-        return;
-    }
-    struct sigevent ev;
-    SIGEV_UNBLOCK_INIT(&ev);
-    (void)TimerTimeout(CLOCK_MONOTONIC,
-                       _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
-                       &ev, &timeout_ns, NULL);
-}
-
-static void disarm_backend_timeout(void) {
-    (void)TimerTimeout(CLOCK_MONOTONIC, 0U, NULL, NULL, NULL);
-}
-
 static void note_timeout(const char *op_name, uint32_t extra) {
     uint64_t count = atomic_fetch_add(&g_timeout_count, 1ULL) + 1ULL;
     fprintf(stderr,
             "standin_proxy: backend timeout during %s (extra=0x%x, total=%llu)\n",
             op_name, extra, (unsigned long long)count);
-}
-
-static int proxy_oflag_from_ioflag(uint32_t ioflag, uint16_t subtype) {
-    uint32_t acc = ioflag & _IO_FLAG_MASK;
-    int oflag;
-
-    if ((acc & (_IO_FLAG_RD | _IO_FLAG_WR)) == (_IO_FLAG_RD | _IO_FLAG_WR)) {
-        oflag = O_RDWR;
-    } else if ((acc & _IO_FLAG_WR) != 0U) {
-        oflag = O_WRONLY;
-    } else {
-        oflag = O_RDONLY;
-    }
-
-    if ((ioflag & O_NONBLOCK) != 0U || subtype == _IO_CONNECT_COMBINE_CLOSE) {
-        oflag |= O_NONBLOCK;
-    }
-    oflag |= O_CLOEXEC;
-    return oflag;
 }
 
 static proxy_ocb_t *proxy_ocb_calloc(resmgr_context_t *ctp,
@@ -151,10 +119,10 @@ static void proxy_ocb_free(proxy_ocb_t *ocb) {
         return;
     }
     if (ocb->backend_fd >= 0) {
-        arm_backend_timeout(g_backend_timeout_ns);
+        fwd_arm_backend_timeout(g_backend_timeout_ns);
         int rc = close(ocb->backend_fd);
         int cl_err = errno;
-        disarm_backend_timeout();
+        fwd_disarm_backend_timeout();
         if (rc < 0 && cl_err == ETIMEDOUT) {
             note_timeout("close", 0U);
         }
@@ -170,12 +138,12 @@ static int proxy_io_open(resmgr_context_t *ctp, io_open_t *msg,
         return _RESMGR_ERRNO(ENOMEM);
     }
 
-    int oflag = proxy_oflag_from_ioflag(msg->connect.ioflag,
-                                        msg->connect.subtype);
-    arm_backend_timeout(g_backend_timeout_ns);
+    int oflag = fwd_oflag_from_ioflag(msg->connect.ioflag,
+                                      msg->connect.subtype);
+    fwd_arm_backend_timeout(g_backend_timeout_ns);
     int bfd = open(g_target_path, oflag);
     int open_err = errno;
-    disarm_backend_timeout();
+    fwd_disarm_backend_timeout();
 
     if (bfd < 0) {
         if (open_err == ETIMEDOUT) {
@@ -187,9 +155,9 @@ static int proxy_io_open(resmgr_context_t *ctp, io_open_t *msg,
     tls->pending_backend_fd = bfd;
     int status = iofunc_open_default(ctp, msg, attr, extra);
     if (tls->pending_backend_fd >= 0) {
-        arm_backend_timeout(g_backend_timeout_ns);
+        fwd_arm_backend_timeout(g_backend_timeout_ns);
         (void)close(tls->pending_backend_fd);
-        disarm_backend_timeout();
+        fwd_disarm_backend_timeout();
         tls->pending_backend_fd = -1;
     }
 
@@ -241,10 +209,10 @@ static int proxy_io_read(resmgr_context_t *ctp, io_read_t *msg,
         return _RESMGR_ERRNO(ENOMEM);
     }
 
-    arm_backend_timeout(g_backend_timeout_ns);
+    fwd_arm_backend_timeout(g_backend_timeout_ns);
     ssize_t nread = read(ocb->backend_fd, tls->reply_buf, nbytes);
     int rd_err = errno;
-    disarm_backend_timeout();
+    fwd_disarm_backend_timeout();
 
     if (nread < 0) {
         if (rd_err == ETIMEDOUT) {
@@ -311,10 +279,10 @@ static int proxy_io_write(resmgr_context_t *ctp, io_write_t *msg,
         return _RESMGR_ERRNO(EFAULT);
     }
 
-    arm_backend_timeout(g_backend_timeout_ns);
+    fwd_arm_backend_timeout(g_backend_timeout_ns);
     ssize_t nwritten = write(ocb->backend_fd, tls->reply_buf, (size_t)rbytes);
     int wr_err = errno;
-    disarm_backend_timeout();
+    fwd_disarm_backend_timeout();
 
     if (nwritten < 0) {
         if (wr_err == ETIMEDOUT) {
@@ -379,9 +347,9 @@ static int proxy_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
     void *dev_arg = (nbytes > 0U) ? (void *)payload : NULL;
     int dev_info = 0;
 
-    arm_backend_timeout(g_backend_timeout_ns);
+    fwd_arm_backend_timeout(g_backend_timeout_ns);
     int dc_rc = devctl(ocb->backend_fd, dcmd, dev_arg, nbytes, &dev_info);
-    disarm_backend_timeout();
+    fwd_disarm_backend_timeout();
 
     if (dc_rc != EOK) {
         if (dc_rc == ETIMEDOUT) {
@@ -484,7 +452,7 @@ int main(int argc, char **argv) {
     mount.funcs = &ocb_funcs;
 
     iofunc_attr_t attr;
-    iofunc_attr_init(&attr, S_IFCHR | 0666, NULL, NULL);
+    iofunc_attr_init(&attr, S_IFCHR | 0660, NULL, NULL);
     attr.mount = &mount;
 
     int resmgr_id = resmgr_attach(dpp, &resmgr_attr, mount_path,

@@ -5,9 +5,11 @@ HOST_CFLAGS  := -std=c11 -Wall -Wextra -Werror -O2 -g -fsanitize=address,undefin
 HOST_LDFLAGS := -fsanitize=address,undefined
 
 QCC          ?= qcc
-QCC_TARGET   := -Vgcc_ntox86_64
+QNX_ARCH     ?= x86_64
+QCC_TARGET   := -Vgcc_nto$(QNX_ARCH)
 QNX_CFLAGS   := $(QCC_TARGET) -Wall -Wextra -Werror -O2 -Iinclude -Icore
 QNX_LDFLAGS  := $(QCC_TARGET)
+PREFIX       ?= /usr/local
 
 BUILD_HOST   := build/host
 BUILD_QNX    := build/qnx
@@ -27,7 +29,7 @@ SSH_HOST     := $(patsubst [%],%,$(QNX_IP))
 SCP_HOST     := $(if $(filter [%],$(QNX_IP)),$(QNX_IP),$(if $(findstring :,$(QNX_IP)),[$(QNX_IP)],$(QNX_IP)))
 QNX_DEST_DIR := $(patsubst %/,%,$(QNX_DEST))
 
-.PHONY: all host test-host section8-check secpol qnx deploy clean
+.PHONY: all host test-host section8-check secpol qnx deploy install clean
 
 all: host
 
@@ -75,11 +77,12 @@ test-host: section8-check host $(HOST_BINS)
 	python3 tests/host/test_ai_fault_gen.py
 
 $(BUILD_QNX)/standin: qnx/main.c qnx/record.c qnx/replay.c qnx/test.c qnx/fault_glue.c qnx/pending.c \
+                     qnx/fwd_common.h qnx/qnx_log.h \
                      core/trace.c core/matcher.c core/fault_cfg.c core/fault_engine.c core/report.c \
                      core/trace.h core/matcher.h core/fault_cfg.h core/fault_engine.h core/report.h \
-                     include/standin_trace.h include/standin_fault.h | $(BUILD_QNX)
+                     include/standin_trace.h include/standin_fault.h include/standin_version.h | $(BUILD_QNX)
 	$(QCC) $(QNX_CFLAGS) qnx/main.c qnx/record.c qnx/replay.c qnx/test.c qnx/fault_glue.c qnx/pending.c \
-		core/trace.c core/matcher.c core/fault_cfg.c core/fault_engine.c core/report.c $(QNX_LDFLAGS) -o $@
+		core/trace.c core/matcher.c core/fault_cfg.c core/fault_engine.c core/report.c $(QNX_LDFLAGS) -lslog2 -o $@
 
 $(BUILD_QNX)/sensor_real: qnx/sensor_real.c include/sensor_proto.h | $(BUILD_QNX)
 	$(QCC) $(QNX_CFLAGS) $< $(QNX_LDFLAGS) -o $@
@@ -110,6 +113,12 @@ deploy: qnx
 	ssh -p $(QNX_PORT) $(QNX_USER)@$(SSH_HOST) "mkdir -p $(QNX_DEST_DIR)/faults $(QNX_DEST_DIR)/synth_faults"
 	scp -O -P $(QNX_PORT) $(QNX_BINS) tests/data/sensor_session.bin tests/run_ci_suite.sh $(QNX_USER)@$(SCP_HOST):$(QNX_DEST_DIR)/
 	scp -O -P $(QNX_PORT) faults/*.yaml $(QNX_USER)@$(SCP_HOST):$(QNX_DEST_DIR)/faults/
+
+install: host
+	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(PREFIX)/include/standin" "$(DESTDIR)$(PREFIX)/share/standin/faults"
+	install -m 0755 $(BUILD_HOST)/standin_host "$(DESTDIR)$(PREFIX)/bin/standin_host"
+	install -m 0644 include/*.h "$(DESTDIR)$(PREFIX)/include/standin/"
+	install -m 0644 faults/*.yaml "$(DESTDIR)$(PREFIX)/share/standin/faults/"
 
 clean:
 	rm -rf build
