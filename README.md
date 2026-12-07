@@ -12,8 +12,8 @@ disappearing) and check whether your application survives.
 > in fault files and CLI flags are configured parameters, never measured timings.
 
 **Tested on:**
-- **Linux host:** Fedora 44 (`x86_64`), QNX SDP 8.0, QEMU `x86_64` VM (full suite: host tests + QNX target CI `50/50`)
-- **Windows host:** Windows 10/11 (`x86_64`), QNX SDP 8.0 (`cmd.exe`), QEMU `x86_64` VM — `make qnx`, `make secpol`, local QEMU VM boot/SSH, trace-aware fault synthesis via QNX target validator, and all 50 target CI scenarios functionally verified (under software-emulated Windows QEMU without KVM, `run_ci_suite.sh`'s system-wide `pidin` check can occasionally flag transient `REPLY` states in background `io-sock`/`dhcpcd` daemons); host ASan/UBSan tests (`make host`, `make test-host`) require Linux or WSL2 (`build-essential`)
+- **Linux host:** Fedora 44 (`x86_64`), QNX SDP 8.0, QEMU `x86_64` VM (full suite: host tests + QNX target CI `53/53`)
+- **Windows host:** Windows 10/11 (`x86_64`), QNX SDP 8.0 (`cmd.exe`), QEMU `x86_64` VM — `make qnx`, `make secpol`, local QEMU VM boot/SSH, trace-aware fault synthesis via QNX target validator, and 50 earlier target CI scenarios functionally verified (newest `--version`/`--junit`/`--crc` target cases verified on Linux; under software-emulated Windows QEMU without KVM, `run_ci_suite.sh`'s system-wide `pidin` check can occasionally flag transient `REPLY` states in background `io-sock`/`dhcpcd` daemons); host ASan/UBSan tests (`make host`, `make test-host`) require Linux or WSL2 (`build-essential`)
 
 ---
 
@@ -209,15 +209,17 @@ Accept the host key prompt (`yes`) on first connect. If it prints `QNX noname 8.
 **Linux (`[HOST]`, Terminal 2 in `bash`):**
 
 ```sh
-git clone [https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git](https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git) standin-qnx
+git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
 cd standin-qnx
 pwd && ls
 . ~/qnx800/qnxsdp-env.sh
 make host          # builds host-portable core/ objects + build/host/standin_host
 make test-host     # Section 4.6(i) token check + ASan/UBSan C tests + Python tests
-make qnx           # cross-compiles build/qnx/{standin,sensor_real,standin_proxy,test_client,demo_client}
+make qnx           # cross-compiles build/qnx/{standin,sensor_real,standin_proxy,test_client,demo_client} (QNX_ARCH=x86_64|aarch64le)
 make secpol        # compiles optional secpol/standin.pol -> build/qnx/standin_secpol.bin
 ```
+
+Host builds also support CMake + CTest (`cmake -B build/cmake -G Ninja && cmake --build build/cmake && ctest --test-dir build/cmake --output-on-failure`) and staged installation via `make install DESTDIR=/tmp/stage PREFIX=/usr`.
 
 Copy the URL as plain text. If your paste shows `[ ]` or `( )`, delete them and keep only the `https://` address. Run `pwd` and `ls` to confirm you are in `standin-qnx` before running `make`.
 
@@ -418,14 +420,14 @@ Make sure Part 3b (deploying binaries and `/tmp/synth_faults/*.yaml`) was run, t
 - **Linux (`[HOST]`):** `ssh "root@${TARGET_HOST}" "sh /tmp/run_ci_suite.sh"`
 - **Windows (`[HOST]`):** `ssh -n -p %QNX_PORT% root@127.0.0.1 "sh /tmp/run_ci_suite.sh"`
 
-It runs every scenario (hang, delay, errno, corrupt, vanish, bad YAML, stock `devc-ser8250` serial driver record/replay, plus `--check-faults` on every YAML file) and checks `pidin` after every case so no leftover process, stale mount, or unexpected `REPLY`-blocked thread remains.
+It runs every scenario (hang, delay, errno, corrupt, vanish, bad YAML, stock `devc-ser8250` serial driver record/replay, `--version`, `--junit` XML, `--crc` v2 record/replay parity, plus `--check-faults` on every YAML file) and checks `pidin` after every case so no leftover process, stale mount, or unexpected `REPLY`-blocked thread remains.
 Expected final summary line:
 
 ```text
-=== CI SUMMARY: passed=50 failed=0 reports=/tmp/ci_reports ===
+=== CI SUMMARY: passed=53 failed=0 reports=/tmp/ci_reports ===
 ```
 
-*(Note for Windows QEMU without KVM: because `run_ci_suite.sh` snapshots system-wide `pidin` states over SSH under software emulation, background QNX daemons such as `system/bin/io-sock` or `system/bin/dhcpcd` may occasionally be caught mid-IPC in `REPLY` state and trigger a false-positive `unclean pidin` line even when all 50 Stand-In functional cases pass with zero leaked `standin`/`demo_client`/`sensor_real` processes.)*
+*(Note for Windows QEMU without KVM: because `run_ci_suite.sh` snapshots system-wide `pidin` states over SSH under software emulation, background QNX daemons such as `system/bin/io-sock` or `system/bin/dhcpcd` may occasionally be caught mid-IPC in `REPLY` state and trigger a false-positive `unclean pidin` line even when all 53 Stand-In functional cases pass with zero leaked `standin`/`demo_client`/`sensor_real` processes.)*
 
 Some scenarios are *expected to make the client fail* (for example an injected `EIO`).
 The suite asserts the expected outcome for each scenario.
@@ -510,7 +512,7 @@ backend driver path during `standin record` was **not** verified.
 | `REMOTE HOST IDENTIFICATION HAS CHANGED!` | Clear the old entry after rebuilding a VM: `ssh-keygen -R "<address>"` (or `ssh-keygen -R "[127.0.0.1]:2222"` on Windows) |
 | `/dev/sensor0: No such file or directory` | `standin replay` / `record` is not running; check `pidin \| grep standin` |
 | Stale processes confuse results | `slay -f standin; slay -f sensor_real; slay -f demo_client` inside `[QNX]` |
-| Suite fails on `synth_*` or count is not 50 | Run the `ai_fault_gen.py` + `scp` of `synth_faults/*.yaml` in step 3b |
+| Suite fails on `synth_*` or count is not 53 | Run the `ai_fault_gen.py` + `scp` of `synth_faults/*.yaml` in step 3b |
 | Security policy locked you out | Reboot the VM (the runtime policy is cleared on reboot) |
 
 ---
@@ -521,13 +523,14 @@ backend driver path during `standin record` was **not** verified.
 
 | Command | Purpose |
 |---|---|
-| `standin record --target T --mount M --out trace.bin` | Proxy and record |
-| `standin replay --trace trace.bin --mount M [--faults f.yaml]` | Virtual device, with optional faults |
-| `standin test --trace T --faults F --cmd "<client>" --report out.html [--json out.json] [--timeout-s N]` | Run a client and judge it |
-| `standin dump --trace trace.bin [--json]` | Print a trace |
+| `standin record --target T --mount M --out trace.bin [--crc] [--mode 0660]` | Proxy and record (`--crc` enables v2 CRC32C) |
+| `standin replay --trace trace.bin --mount M [--faults f.yaml]` | Virtual device, with optional faults (`--mode`, `--uid`, `--gid`) |
+| `standin test --trace T --faults F --cmd "<client>" --report out.html [--json out.json] [--junit out.xml] [--timeout-s N]` | Run a client and judge it (HTML/JSON/JUnit XML) |
+| `standin dump --trace trace.bin [--json]` | Print a trace (v1 or CRC-verified v2) |
+| `standin --version` / `standin_host --version` | Print version (`-V`) |
 
 Replay flags: `--eof=wrap|zero|error`, `--match=relaxed|strict`, `--extra-opens=reuse|enodev`,
-`--on-mismatch=enosys|einval`, `--check-faults`, `-v`.
+`--on-mismatch=default|enosys|einval`, `--mode=<octal>` (default `0660`), `--uid=<id>`, `--gid=<id>`, `--check-faults`, `-v`, `-V`.
 
 ### Fault types (YAML)
 

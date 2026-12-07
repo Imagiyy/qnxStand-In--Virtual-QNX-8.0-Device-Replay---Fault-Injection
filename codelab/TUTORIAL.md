@@ -108,7 +108,7 @@ make qnx
 make deploy QNX_IP="${TARGET_HOST}"
 ```
 
-Copy the URL as plain text. If your paste shows `[ ]` or `( )`, delete them and keep only the `https://` address. Run `pwd` and `ls` to confirm you are in `standin-qnx` before running `make`.
+Copy the URL as plain text. If your paste shows `[ ]` or `( )`, delete them and keep only the `https://` address. Run `pwd` and `ls` to confirm you are in `standin-qnx` before running `make`. Host tests can also be run via CMake + CTest (`cmake -B build/cmake -G Ninja && cmake --build build/cmake && ctest --test-dir build/cmake --output-on-failure`), QNX binaries support `QNX_ARCH=aarch64le` as well as `x86_64`, and `make install` stages host binaries, headers, and fault YAML files.
 
 **Expected output:**
 
@@ -440,7 +440,10 @@ PASS  check_synth_04_delay_end.yaml (check-faults: scenario=synth_delay_near_end
 PASS  check_demo_hang_read3.yaml (check-faults: scenario=demo_hang_on_read_3 rules=1 warnings=0)
 PASS  check_demo_delay.yaml (check-faults: scenario=sensor_delay_on_reads rules=1 warnings=0)
 PASS  check_demo_vanish_recover.yaml (check-faults: scenario=demo_vanish_recover_500ms rules=1 warnings=0)
-=== CI SUMMARY: passed=50 failed=0 reports=/tmp/ci_reports ===
+PASS  standin_version_flag (standin 0.2.0)
+PASS  junit_xml_output (rc=1, valid JUnit XML with failure node)
+PASS  crc_v2_record_replay_parity (v2 dump ok and robust replay rc=0)
+=== CI SUMMARY: passed=53 failed=0 reports=/tmp/ci_reports ===
 ```
 
 **If this fails:**
