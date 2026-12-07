@@ -12,8 +12,8 @@ disappearing) and check whether your application survives.
 > in fault files and CLI flags are configured parameters, never measured timings.
 
 **Tested on:**
-- **Linux host:** Fedora 44 (`x86_64`), QNX SDP 8.0, QEMU `x86_64` VM (full suite: host tests + QNX target CI)
-- **Windows host (`untested; may work`):** Windows 10/11 (`x86_64`), QNX SDP 8.0 (`cmd.exe`), QEMU `x86_64` VM — untested in this verification run; `make host` and `make test-host` require Linux or WSL2
+- **Linux host:** Fedora 44 (`x86_64`), QNX SDP 8.0, QEMU `x86_64` VM (full suite: host tests + QNX target CI `50/50`)
+- **Windows host:** Windows 10/11 (`x86_64`), QNX SDP 8.0 (`cmd.exe`), QEMU `x86_64` VM — `make qnx`, `make secpol`, local QEMU VM boot/SSH, trace-aware fault synthesis via QNX target validator, and all 50 target CI scenarios functionally verified (under software-emulated Windows QEMU without KVM, `run_ci_suite.sh`'s system-wide `pidin` check can occasionally flag transient `REPLY` states in background `io-sock`/`dhcpcd` daemons); host ASan/UBSan tests (`make host`, `make test-host`) require Linux or WSL2 (`build-essential`)
 
 ---
 
@@ -47,10 +47,10 @@ In Terminal 1, enter `bash` first (press Enter so your prompt becomes `bash-...$
 qcc -V 2>&1 | head
 ```
 
-### Windows 10/11 (`x86_64` — untested; may work)
+### Windows 10/11 (`x86_64`)
 - `git`, OpenSSH Client (built into Windows 10/11), Python 3 (`python`), and QEMU for Windows (`winget install -e --id SoftwareFreedomConservancy.QEMU`)
 - **QNX SDP 8.0** installed at `C:\qnx800`
-- *(Optional)* **WSL2 (Ubuntu)** if you want to run the Linux host ASan/UBSan unit tests (`make host` and `make test-host`) and synthesize `synth_faults/*.yaml` via `standin_host`
+- *(Optional)* **WSL2 (Ubuntu)** with `build-essential` if you also want to run the Linux host ASan/UBSan unit tests (`make host` and `make test-host`)
 
 In Terminal 1 (`cmd.exe`), load the QNX environment and verify `qcc` **[HOST - Windows]**:
 
@@ -141,7 +141,7 @@ If it prints `QNX noname 8.0.0 ... x86pc x86_64` (accept the host key prompt wit
 </details>
 
 <details>
-<summary><strong>Option 2: Windows Host (Windows 10/11 — Local Port Forwarding, untested; may work)</strong></summary>
+<summary><strong>Option 2: Windows Host (Windows 10/11 — Local Port Forwarding)</strong></summary>
 
 ### 2a. One-time: build the VM image (skip if `C:\qnx_target\output\ifs.bin` already exists)
 
@@ -209,7 +209,7 @@ Accept the host key prompt (`yes`) on first connect. If it prints `QNX noname 8.
 **Linux (`[HOST]`, Terminal 2 in `bash`):**
 
 ```sh
-git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
+git clone [https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git](https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git) standin-qnx
 cd standin-qnx
 pwd && ls
 . ~/qnx800/qnxsdp-env.sh
@@ -225,7 +225,7 @@ Copy the URL as plain text. If your paste shows `[ ]` or `( )`, delete them and 
 
 ```bat
 call C:\qnx800\qnxsdp-env.bat
-if not exist standin-qnx git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
+if not exist standin-qnx git clone [https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git](https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git) standin-qnx
 cd /d standin-qnx
 cd && dir
 make qnx
@@ -234,7 +234,7 @@ make secpol
 
 *(If pasting the clone command shows `[ ]` or `( )`, delete them and keep only the plain `https://` URL; run `cd` and `dir` to confirm you are in `standin-qnx` before running `make`.)*
 
-This cross-compiles `build/qnx/{standin,sensor_real,standin_proxy,test_client,demo_client}` and compiles the optional `build/qnx/standin_secpol.bin`. *(To run `make host`, `make test-host`, and generate `synth_faults/*.yaml` via `standin_host`, open a WSL2 Ubuntu shell in the same repo directory.)*
+This cross-compiles `build/qnx/{standin,sensor_real,standin_proxy,test_client,demo_client}` and compiles the optional `build/qnx/standin_secpol.bin`. *(Host ASan/UBSan tests — `make host` and `make test-host` — require Linux or a WSL2 Ubuntu shell with `build-essential`.)*
 
 ### 3b. Generate extra fault files and copy everything to the VM
 
@@ -249,24 +249,20 @@ make deploy QNX_IP="${TARGET_HOST}"
 scp -O /tmp/synth_faults/*.yaml "root@${SCP_HOST}:/tmp/synth_faults/"
 ```
 
-**Windows (`[HOST]`, Terminal 2 in `cmd.exe`):**
+**Windows (`[HOST]`, Terminal 2 in `cmd.exe` — no WSL required):**
 
-First generate the synthesized fault YAMLs in WSL2 from the repo directory (requires Linux `build/host/standin_host`):
-
-```sh
-make host
-./build/host/standin_host dump --trace tests/data/sensor_session.bin --json > /tmp/session.jsonl
-python3 tools/ai_fault_gen.py --input /tmp/session.jsonl \
-  --trace tests/data/sensor_session.bin --out-dir ./build/synth_faults
-```
-
-Then deploy binaries, fault files, and the CI suite from Terminal 2 (`cmd.exe`):
+Deploy binaries, base faults, and the CI script first (`-n` prevents `ssh` from consuming pasted lines in `cmd.exe`), then dump `sensor_session.bin` using `/tmp/standin` on the QNX VM, validate and synthesize `synth_faults/*.yaml` via a thin QNX validator wrapper, and upload them:
 
 ```bat
 set QNX_PORT=2222
-ssh -p %QNX_PORT% root@127.0.0.1 "mkdir -p /tmp/faults /tmp/synth_faults"
+ssh -n -p %QNX_PORT% root@127.0.0.1 "mkdir -p /tmp/faults /tmp/synth_faults"
 scp -O -P %QNX_PORT% build/qnx/standin build/qnx/sensor_real build/qnx/standin_proxy build/qnx/test_client build/qnx/demo_client tests/data/sensor_session.bin tests/run_ci_suite.sh root@127.0.0.1:/tmp/
 scp -O -P %QNX_PORT% faults/*.yaml root@127.0.0.1:/tmp/faults/
+ssh -n -p %QNX_PORT% root@127.0.0.1 "chmod +x /tmp/standin /tmp/sensor_real /tmp/standin_proxy /tmp/test_client /tmp/demo_client /tmp/run_ci_suite.sh"
+if not exist build\synth_faults mkdir build\synth_faults
+ssh -n -p %QNX_PORT% root@127.0.0.1 "/tmp/standin dump --trace /tmp/sensor_session.bin --json" > build\session.jsonl
+python -c "open('build/qnx_validator.bat','w',newline='\r\n').write('@echo off\nsetlocal\nset \x22YAML=\x22\n:loop\nif \x22\x25~1\x22==\x22\x22 goto run\nif /i \x22\x25~1\x22==\x22--faults\x22 set \x22YAML=\x25~2\x22\nif /i \x22\x25~x1\x22==\x22.yaml\x22 set \x22YAML=\x25~1\x22\nshift\ngoto loop\n:run\nif \x22\x25YAML\x25\x22==\x22\x22 exit /b 1\nscp -q -O -P 2222 \x22\x25YAML\x25\x22 root@127.0.0.1:/tmp/_val.yaml || exit /b 1\nssh -n -p 2222 root@127.0.0.1 \x22/tmp/standin replay --trace /tmp/sensor_session.bin --mount /dev/sensor0 --faults /tmp/_val.yaml --check-faults\x22\n')"
+python tools/ai_fault_gen.py --input build\session.jsonl --trace tests/data/sensor_session.bin --out-dir build\synth_faults --validator build\qnx_validator.bat --validator-mode replay
 scp -O -P %QNX_PORT% build/synth_faults/*.yaml root@127.0.0.1:/tmp/synth_faults/
 ```
 
@@ -420,7 +416,7 @@ Records live `OPEN`, `DEVCTL` (`tcgetattr`/`tcsetattr`/`stty`), `WRITE`, and `CL
 Make sure Part 3b (deploying binaries and `/tmp/synth_faults/*.yaml`) was run, then execute the target CI suite from Terminal 2:
 
 - **Linux (`[HOST]`):** `ssh "root@${TARGET_HOST}" "sh /tmp/run_ci_suite.sh"`
-- **Windows (`[HOST]`):** `ssh -p %QNX_PORT% root@127.0.0.1 "sh /tmp/run_ci_suite.sh"`
+- **Windows (`[HOST]`):** `ssh -n -p %QNX_PORT% root@127.0.0.1 "sh /tmp/run_ci_suite.sh"`
 
 It runs every scenario (hang, delay, errno, corrupt, vanish, bad YAML, stock `devc-ser8250` serial driver record/replay, plus `--check-faults` on every YAML file) and checks `pidin` after every case so no leftover process, stale mount, or unexpected `REPLY`-blocked thread remains.
 Expected final summary line:
@@ -428,6 +424,8 @@ Expected final summary line:
 ```text
 === CI SUMMARY: passed=50 failed=0 reports=/tmp/ci_reports ===
 ```
+
+*(Note for Windows QEMU without KVM: because `run_ci_suite.sh` snapshots system-wide `pidin` states over SSH under software emulation, background QNX daemons such as `system/bin/io-sock` or `system/bin/dhcpcd` may occasionally be caught mid-IPC in `REPLY` state and trigger a false-positive `unclean pidin` line even when all 50 Stand-In functional cases pass with zero leaked `standin`/`demo_client`/`sensor_real` processes.)*
 
 Some scenarios are *expected to make the client fail* (for example an injected `EIO`).
 The suite asserts the expected outcome for each scenario.
@@ -494,12 +492,15 @@ backend driver path during `standin record` was **not** verified.
 | Symptom | Fix |
 |---|---|
 | `This script can be sourced only from bash` (Linux) | Type `bash` + Enter first on your `[HOST]` terminal, then `cd` into `standin-qnx` and source `qnxsdp-env.sh` |
-| `bash: syntax error near unexpected token '('` after `git clone` | The URL was pasted as a markdown link; retype it as plain text (only the `https://` address, no `[ ]` or `( )`) |
+| `bash: syntax error near unexpected token '('` or `protocol '[https' is not supported` after `git clone` | The URL was pasted as a markdown link; retype it as plain text (only the `https://` address, no `[ ]` or `( )`) |
 | `qcc` or `mkqnximage` not recognized on Windows | Use `cmd.exe` (not PowerShell) and run `call C:\qnx800\qnxsdp-env.bat` in that window first |
 | `--ssh-ident refers to non-existent file: C:Users...` (Windows) | Pass forward slashes in `--ssh-ident` (`set "SSH_PUB=%USERPROFILE:\=/%/.ssh/id_ed25519.pub"`), as shown in Step 2a |
 | `Parameter 'qom-type' does not accept value 'rng-random'` or `Networking not supported` (Windows) | Do not use `mkqnximage --run` on Windows; launch `qemu-system-x86_64.exe` directly with `-object rng-builtin` and `-netdev user` (Step 2b) |
 | QEMU hangs at `Booting from ROM..` (Windows) | Use `-cpu max` instead of `-cpu qemu64` (Step 2b) |
 | `Corrupted MAC on input` on Windows `ssh`/`scp` | Add the `Host 127.0.0.1` block (`Ciphers aes128-ctr`, `MACs hmac-sha2-256`) to `%USERPROFILE%\.ssh\config` (Step 2c) — make sure Notepad did not save it as `config.txt` |
+| Pasted `scp` or `python` lines skipped after `ssh` in `cmd.exe` (Windows) | Pass `-n` to every non-interactive `ssh` command (`ssh -n -p %QNX_PORT% ...`) so `ssh` does not consume pasted lines from stdin |
+| `OSError: [WinError 193]` when running `ai_fault_gen.py` on Windows | Pass `--validator build\qnx_validator.bat --validator-mode replay` as shown in Step 3b so `ai_fault_gen.py` validates through QNX `/tmp/standin` instead of trying to run an ELF binary on Windows |
+| `REPLY-blocked process detected in pidin` showing `io-sock` or `dhcpcd` on Windows QEMU | Transient QNX networking IPC caught mid-call under software-emulated QEMU (not a leaked Stand-In process — verify no `standin`, `demo_client`, `test_client`, or `sensor_real` process is listed) |
 | `python3` opens Microsoft Store on Windows | Use `python` instead of `python3` in `cmd.exe` |
 | `slay: command not found` or `/tmp/sensor_real: No such file` | You typed a `[QNX]` command on your laptop; `ssh` into the VM first |
 | `Usage: make deploy QNX_IP=<target-ip>` (Linux) | `TARGET_HOST` is empty in your current shell; re-run step 2d |
@@ -572,7 +573,7 @@ Design rule: I/O handlers never block. `delay` and `hang` park the request and r
 - Replay follows the recorded per-session call order; it does not generalize across reordered calls.
 - Requests rejected by `iofunc_read_verify` / `iofunc_write_verify` are not recorded.
 - `--eof=error` returns `ENODATA` after the recorded reads run out.
-- `corrupt` detection depends on the client; the bundled clients check return codes and sizes, not payload contents.
+- `corrupt` detection depends on the client; `--naive` clients check return codes and sizes only, while `demo_client --guard-validate` checks byte count, advancing `seq`, and `[0..5000]` mV payload bounds.
 - `tools/ai_fault_gen.py` default mode is deterministic **trace-aware fault synthesis**, not AI. The `--llm` path was not exercised.
 - Some suite scenarios deliberately expect the client to fail; the suite asserts the expected outcome per scenario.
 
@@ -588,4 +589,3 @@ Design rule: I/O handlers never block. `delay` and `hang` park the request and r
 ### License
 
 MIT. See [LICENSE](LICENSE).
-
