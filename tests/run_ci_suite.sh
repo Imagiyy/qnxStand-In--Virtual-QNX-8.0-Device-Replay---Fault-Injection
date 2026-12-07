@@ -347,6 +347,63 @@ run_test_case "bad_yaml_harness_err" 2 \
     "${DEMO_TRACE}" "${BAD_YAML}" \
     "${DEMO_CLIENT} --robust ${MOUNT_DEV}" 5 "07_bad_yaml" ""
 
+# Helpers for spare devc-ser8250 management (keeps boot devc-ser8250 intact)
+SPARE_SER_DEV=""
+SPARE_SER_PID=""
+
+start_spare_serial_dev() {
+    SPARE_SER_DEV=""
+    SPARE_SER_PID=""
+
+    pre_pids=$(pidin | awk '/devc-ser8250/ && !seen[$1]++ {printf " %s ", $1}')
+    pre_ser2=0
+    [ -e /dev/ser2 ] && pre_ser2=1
+    pre_ser3=0
+    [ -e /dev/ser3 ] && pre_ser3=1
+
+    devc-ser8250 -u2 2f8,3 >/dev/null 2>&1 &
+    sleep 1
+
+    post_pids=$(pidin | awk '/devc-ser8250/ && !seen[$1]++ {print $1}')
+    for p in ${post_pids}; do
+        case "${pre_pids}" in
+            *" ${p} "*) ;;
+            *) SPARE_SER_PID="${p}"; break ;;
+        esac
+    done
+
+    if [ "${pre_ser3}" -eq 0 ] && [ -e /dev/ser3 ]; then
+        SPARE_SER_DEV="/dev/ser3"
+    elif [ "${pre_ser2}" -eq 0 ] && [ -e /dev/ser2 ]; then
+        SPARE_SER_DEV="/dev/ser2"
+    elif [ -e /dev/ser3 ]; then
+        SPARE_SER_DEV="/dev/ser3"
+    elif [ -e /dev/ser2 ]; then
+        SPARE_SER_DEV="/dev/ser2"
+    fi
+
+    if [ -z "${SPARE_SER_DEV}" ] || [ -z "${SPARE_SER_PID}" ]; then
+        if [ -n "${SPARE_SER_PID}" ]; then
+            slay -f "${SPARE_SER_PID}" >/dev/null 2>&1 || true
+        fi
+        SPARE_SER_DEV=""
+        SPARE_SER_PID=""
+        return 1
+    fi
+    return 0
+}
+
+stop_spare_serial_dev() {
+    if [ -n "${SPARE_SER_PID}" ]; then
+        slay -f "${SPARE_SER_PID}" >/dev/null 2>&1 || true
+        sleep 1
+    fi
+    if [ -n "${SPARE_SER_DEV}" ] && [ -e "${SPARE_SER_DEV}" ]; then
+        return 1
+    fi
+    return 0
+}
+
 # 7b. Serial Resource Manager (devc-ser8250 /dev/ser2 or /dev/ser3) record -> kill -> replay parity (no read)
 run_ser2_record_replay_case() {
     label="devc_ser8250_stty_echo_replay"
@@ -359,31 +416,11 @@ run_ser2_record_replay_case() {
     rm -f "${SER_TRACE}" "${ser_rec_log}" "${ser_rep_log}" \
           "${ser_stty_rec}" "${ser_stty_rep}" "${ser_diff_out}"
 
-    had_ser2=0
-    [ -e /dev/ser2 ] && had_ser2=1
-    had_ser3=0
-    [ -e /dev/ser3 ] && had_ser3=1
-
-    if [ "${had_ser3}" -eq 0 ]; then
-        devc-ser8250 -u2 2f8,3 >/dev/null 2>&1 &
-        sleep 1
-    fi
-
-    ser_target=""
-    if [ "${had_ser3}" -eq 0 ] && [ -e /dev/ser3 ]; then
-        ser_target="/dev/ser3"
-    elif [ "${had_ser2}" -eq 0 ] && [ -e /dev/ser2 ]; then
-        ser_target="/dev/ser2"
-    elif [ -e /dev/ser3 ]; then
-        ser_target="/dev/ser3"
-    elif [ -e /dev/ser2 ]; then
-        ser_target="/dev/ser2"
-    fi
-
-    if [ -z "${ser_target}" ]; then
-        record_case_result 0 "${label}" "no /dev/ser2 or /dev/ser3 after devc-ser8250 startup"
+    if ! start_spare_serial_dev; then
+        record_case_result 0 "${label}" "no spare /dev/ser2 or /dev/ser3 after devc-ser8250 startup"
         return 0
     fi
+    ser_target="${SPARE_SER_DEV}"
 
     "${STANDIN}" record --target "${ser_target}" --mount "${SER_MOUNT}" --out "${SER_TRACE}" > "${ser_rec_log}" 2>&1 &
     sleep 1
@@ -397,14 +434,13 @@ run_ser2_record_replay_case() {
 
     if [ "${rec_stty_rc}" -ne 0 ] || [ "${rec_echo_rc}" -ne 0 ] || [ ! -s "${SER_TRACE}" ]; then
         cat "${ser_rec_log}" || true
+        stop_spare_serial_dev >/dev/null 2>&1 || true
         record_case_result 0 "${label}" "${ser_target} record failed (stty_rc=${rec_stty_rc}, echo_rc=${rec_echo_rc})"
         return 0
     fi
 
-    slay -f devc-ser8250 >/dev/null 2>&1 || true
-    sleep 1
-    if [ -e "${ser_target}" ]; then
-        record_case_result 0 "${label}" "stale ${ser_target} remained after slay devc-ser8250"
+    if ! stop_spare_serial_dev; then
+        record_case_result 0 "${label}" "stale ${ser_target} remained after slay spare devc-ser8250 (${SPARE_SER_PID})"
         return 0
     fi
 
@@ -444,14 +480,19 @@ run_ser2_record_replay_case() {
     fi
 
     record_case_result 1 "${label}" "${ser_target} stty diff=0, write ok, mismatches=0"
+}
 
-    # 7c. Record live serial client session, slay devc-ser8250, and fault-test replay
+# 7c. Record live serial client session, kill spare devc-ser8250, and fault-test replay
+run_ser2_fault_cases() {
     SER_CLIENT_TRACE="${OUT_DIR}/ser_client_trace.bin"
     rm -f "${SER_CLIENT_TRACE}"
-    if [ "${had_ser3}" -eq 0 ] && [ "${had_ser2}" -eq 0 ]; then
-        devc-ser8250 -u2 2f8,3 >/dev/null 2>&1 &
-        sleep 1
+
+    if ! start_spare_serial_dev; then
+        record_case_result 0 "devc_ser8250_fault_record" "no spare /dev/ser2 or /dev/ser3 after devc-ser8250 startup"
+        return 0
     fi
+    ser_target="${SPARE_SER_DEV}"
+
     "${STANDIN}" record --target "${ser_target}" --mount "${SER_MOUNT}" --out "${SER_CLIENT_TRACE}" > "${OUT_DIR}/ser_client_rec.log" 2>&1 &
     sleep 1
     "${DEMO_CLIENT}" --serial --naive "${SER_MOUNT}" > "${OUT_DIR}/ser_client_rec_cli.log" 2>&1
@@ -459,14 +500,24 @@ run_ser2_record_replay_case() {
     slay standin >/dev/null 2>&1 || true
     sleep 1
     cleanup_procs
-    slay -f devc-ser8250 >/dev/null 2>&1 || true
-    sleep 1
 
-    if [ "${ser_cli_rec_rc}" -ne 0 ] || [ ! -s "${SER_CLIENT_TRACE}" ] || [ -e "${ser_target}" ]; then
-        record_case_result 0 "devc_ser8250_fault_record" "record failed (rc=${ser_cli_rec_rc}) or ${ser_target} still present"
+    if ! stop_spare_serial_dev; then
+        record_case_result 0 "devc_ser8250_fault_record" "stale ${ser_target} remained after slay spare devc-ser8250 (${SPARE_SER_PID})"
         return 0
     fi
-    record_case_result 1 "devc_ser8250_fault_record" "recorded ${ser_target}, real path removed"
+
+    if [ "${ser_cli_rec_rc}" -ne 0 ] || [ ! -s "${SER_CLIENT_TRACE}" ]; then
+        cat "${OUT_DIR}/ser_client_rec.log" || true
+        cat "${OUT_DIR}/ser_client_rec_cli.log" || true
+        record_case_result 0 "devc_ser8250_fault_record" "record failed (rc=${ser_cli_rec_rc}) on ${ser_target}"
+        return 0
+    fi
+    if ! assert_clean_target "devc_ser8250_fault_record"; then
+        cleanup_procs
+        record_case_result 0 "devc_ser8250_fault_record" "unclean pidin/mount after ${ser_target} record"
+        return 0
+    fi
+    record_case_result 1 "devc_ser8250_fault_record" "recorded ${ser_target}, spare path removed"
 
     run_test_case "serial_devctl_errno_naive_fail" 1 \
         "${SER_CLIENT_TRACE}" "${FAULTS_DIR}/serial_devctl_errno.yaml" \
@@ -491,15 +542,10 @@ run_ser2_record_replay_case() {
     run_test_case "serial_vanish_robust_pass" 0 \
         "${SER_CLIENT_TRACE}" "${FAULTS_DIR}/serial_vanish.yaml" \
         "${DEMO_CLIENT} --serial --robust ${MOUNT_DEV}" 6 "07h_ser_vanish_robust" "--eof=error"
-
-    # Restore original devc-ser8250 state if it was running before this test
-    if [ "${had_ser2}" -eq 1 ] || [ "${had_ser3}" -eq 1 ]; then
-        devc-ser8250 -u2 2f8,3 >/dev/null 2>&1 &
-        sleep 1
-    fi
 }
 
 run_ser2_record_replay_case
+run_ser2_fault_cases
 
 # 8. Validate all checked-in faults/*.yaml and synthesized YAML files with --check-faults
 for f in "${FAULTS_DIR}"/*.yaml; do
