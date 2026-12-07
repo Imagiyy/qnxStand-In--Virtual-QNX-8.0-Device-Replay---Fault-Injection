@@ -644,11 +644,17 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     const char *watchdog_sig = NULL;
     if (!client_done) {
         bool used_sigkill = false;
+        bool exited_cleanly = false;
         int term_cst = 0;
-        int trc = terminate_process_group(client_pid, &term_cst, &used_sigkill);
+        pid_t w_after_drain = waitpid(client_pid, &term_cst, WNOHANG);
+        int trc = (w_after_drain == client_pid)
+                      ? 0
+                      : terminate_process_group(client_pid, &term_cst,
+                                                &used_sigkill);
         if (trc == 0) {
             if (WIFEXITED(term_cst)) {
                 client_exit_code = WEXITSTATUS(term_cst);
+                exited_cleanly = true;
             } else if (WIFSIGNALED(term_cst)) {
                 client_exit_code = 128 + WTERMSIG(term_cst);
             }
@@ -656,7 +662,11 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
             client_exit_code = 124;
         }
         if (client_timed_out) {
-            watchdog_sig = used_sigkill ? "SIGTERM -> SIGKILL" : "SIGTERM";
+            if (exited_cleanly) {
+                watchdog_sig = "replay drained ENODEV";
+            } else {
+                watchdog_sig = used_sigkill ? "SIGTERM -> SIGKILL" : "SIGTERM";
+            }
         }
     } else if (WIFEXITED(cst)) {
         client_exit_code = WEXITSTATUS(cst);
