@@ -1,0 +1,10 @@
+scenario: "demo_corrupt_stale"
+seed: 1
+expect:
+  client_exit: 0
+  max_mismatches: 0
+  require_unblock: false
+rules:
+  - match: { op: READ, occurrence: 2 }
+    action: corrupt
+    mode: stale

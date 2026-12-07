@@ -131,5 +131,31 @@ int  report_write_stats_file(const char *path, const report_stats_t *st);
 int  report_read_stats_file(const char *path, report_stats_t *out);
 void report_stats_free(report_stats_t *st);
 
+#define REPORT_MAX_CONTRACT_RULES 8U
+#define REPORT_MAX_STDOUT_BYTES   (1024U * 1024U)
+
+typedef struct report_contract {
+    const char *expect_substrs[REPORT_MAX_CONTRACT_RULES];
+    size_t      nexpect_substrs;
+    const char *forbid_substrs[REPORT_MAX_CONTRACT_RULES];
+    size_t      nforbid_substrs;
+    const char *golden_path;
+    const char *golden_data;
+    size_t      golden_len;
+    bool        has_golden;
+    const char *golden_prefix;
+} report_contract_t;
+
+bool report_contract_has_rules(const report_contract_t *c);
+bool report_validate_contract(const report_contract_t *c,
+                              char *err_buf,
+                              size_t err_cap);
+bool report_evaluate_contract(const report_contract_t *c,
+                              const char *stdout_buf,
+                              size_t stdout_len,
+                              bool stdout_overflowed,
+                              char *reason_buf,
+                              size_t reason_cap);
+
 #endif /* CORE_REPORT_H */
 

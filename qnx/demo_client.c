@@ -22,14 +22,23 @@
 #include "sensor_proto.h"
 
 typedef enum demo_mode {
-    DEMO_MODE_UNSET  = 0,
-    DEMO_MODE_NAIVE  = 1,
-    DEMO_MODE_ROBUST = 2
+    DEMO_MODE_UNSET   = 0,
+    DEMO_MODE_NAIVE   = 1,
+    DEMO_MODE_ROBUST  = 2,
+    DEMO_MODE_GUARDED = 3
 } demo_mode_t;
+
+typedef struct demo_guards {
+    bool timeout;
+    bool retry;
+    bool validate;
+    bool reconnect;
+} demo_guards_t;
 
 static void print_usage(const char *prog) {
     fprintf(stderr,
-            "Usage: %s [--naive | --robust] [--reads N] [--timeout-ms N] "
+            "Usage: %s [--naive | --robust | [--guard-timeout] [--guard-retry] "
+            "[--guard-validate] [--guard-reconnect]] [--reads N] [--timeout-ms N] "
             "[--max-retries N] [--reopen-delay-ms N] [dev_path]\n",
             prog);
 }
@@ -68,28 +77,38 @@ static void bounded_wait_ms(uint32_t wait_ms) {
 }
 
 static int reopen_device(const char *dev_path, uint32_t delay_ms,
-                         uint32_t max_attempts) {
+                         uint32_t max_attempts, uint64_t timeout_ns,
+                         bool use_send_reply_timeout, const char *tag) {
     for (uint32_t attempt = 1U; attempt <= max_attempts; attempt++) {
+        if (use_send_reply_timeout && timeout_ns > 0ULL) {
+            struct sigevent ev;
+            SIGEV_UNBLOCK_INIT(&ev);
+            (void)TimerTimeout(CLOCK_MONOTONIC,
+                               _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                               &ev, &timeout_ns, NULL);
+        }
         errno = 0;
         int fd = open(dev_path, O_RDONLY);
         int err = errno;
+        if (use_send_reply_timeout && timeout_ns > 0ULL) {
+            (void)TimerTimeout(CLOCK_MONOTONIC, 0U, NULL, NULL, NULL);
+        }
         if (fd >= 0) {
-            printf("demo_client[robust]: reopened %s on attempt %u/%u\n",
-                   dev_path, attempt, max_attempts);
-            fflush(stdout);
+            printf("demo_client[%s]: reopened %s on attempt %u/%u\n",
+                   tag, dev_path, attempt, max_attempts);
             return fd;
         }
-        if (err != ENOENT && err != ENODEV) {
+        if (err != ENOENT && err != ENODEV && err != ETIMEDOUT && err != EINTR) {
             fprintf(stderr,
-                    "demo_client[robust]: reopen(%s) fatal errno=%d (%s)\n",
-                    dev_path, err, strerror(err));
+                    "demo_client[%s]: reopen(%s) fatal errno=%d (%s)\n",
+                    tag, dev_path, err, strerror(err));
             return -1;
         }
         bounded_wait_ms(delay_ms);
     }
     fprintf(stderr,
-            "demo_client[robust]: reopen(%s) exhausted %u attempts\n",
-            dev_path, max_attempts);
+            "demo_client[%s]: reopen(%s) exhausted %u attempts\n",
+            tag, dev_path, max_attempts);
     return -1;
 }
 
@@ -226,7 +245,7 @@ static int run_robust(const char *dev_path, uint32_t nreads,
                         i, err, strerror(err), dev_path);
                 close(fd);
                 fd = reopen_device(dev_path, reopen_delay_ms,
-                                   max_reopen_attempts);
+                                   max_reopen_attempts, 0ULL, false, "robust");
                 if (fd < 0) {
                     return 1;
                 }
@@ -254,8 +273,184 @@ static int run_robust(const char *dev_path, uint32_t nreads,
     return 0;
 }
 
+static bool validate_sample(const sensor_sample_t *s, bool has_prev_seq,
+                            uint32_t prev_seq, const char **out_reason) {
+    if (has_prev_seq && s->seq <= prev_seq) {
+        *out_reason = "stale_seq";
+        return false;
+    }
+    if (s->ch0_mv < 0 || s->ch0_mv > 5000 ||
+        s->ch1_mv < 0 || s->ch1_mv > 5000) {
+        *out_reason = "bounds";
+        return false;
+    }
+    return true;
+}
+
+static int run_guarded(const char *dev_path, uint32_t nreads,
+                       uint32_t timeout_ms, uint32_t max_retries,
+                       uint32_t reopen_delay_ms, const demo_guards_t *g) {
+    printf("demo_client: path=guarded dev=%s reads=%u timeout=%d retry=%d "
+           "validate=%d reconnect=%d\n",
+           dev_path, nreads, g->timeout ? 1 : 0, g->retry ? 1 : 0,
+           g->validate ? 1 : 0, g->reconnect ? 1 : 0);
+
+    const uint64_t timeout_ns = g->timeout ? ((uint64_t)timeout_ms * 1000000ULL) : 0ULL;
+    const uint32_t max_reopen_attempts = 20U;
+
+    if (g->timeout && timeout_ns > 0ULL) {
+        struct sigevent ev;
+        SIGEV_UNBLOCK_INIT(&ev);
+        (void)TimerTimeout(CLOCK_MONOTONIC,
+                           _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                           &ev, &timeout_ns, NULL);
+    }
+    errno = 0;
+    int fd = open(dev_path, O_RDONLY);
+    int open_err = errno;
+    if (g->timeout && timeout_ns > 0ULL) {
+        (void)TimerTimeout(CLOCK_MONOTONIC, 0U, NULL, NULL, NULL);
+    }
+    if (fd < 0) {
+        if (g->reconnect && (open_err == ENODEV || open_err == EBADF || open_err == ENOENT)) {
+            fd = reopen_device(dev_path, reopen_delay_ms, max_reopen_attempts,
+                               timeout_ns, g->timeout, "guarded");
+        }
+        if (fd < 0) {
+            fprintf(stderr, "demo_client[guarded]: open(%s) failed errno=%d (%s)\n",
+                    dev_path, open_err, strerror(open_err));
+            return 1;
+        }
+    }
+
+    uint32_t completed = 0U;
+    uint32_t rejected = 0U;
+    uint32_t total_retries = 0U;
+    uint32_t total_reopens = 0U;
+    bool has_prev_seq = false;
+    uint32_t prev_seq = 0U;
+
+    for (uint32_t i = 0U; i < nreads; i++) {
+        uint32_t per_read_retries = 0U;
+        for (;;) {
+            sensor_sample_t s;
+            if (g->timeout && timeout_ns > 0ULL) {
+                struct sigevent ev;
+                SIGEV_UNBLOCK_INIT(&ev);
+                (void)TimerTimeout(CLOCK_MONOTONIC,
+                                   _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                                   &ev, &timeout_ns, NULL);
+            }
+            errno = 0;
+            ssize_t nr = read(fd, &s, sizeof(s));
+            int err = errno;
+            if (g->timeout && timeout_ns > 0ULL) {
+                (void)TimerTimeout(CLOCK_MONOTONIC, 0U, NULL, NULL, NULL);
+            }
+
+            if (nr == (ssize_t)sizeof(s)) {
+                if (g->validate) {
+                    const char *reason = NULL;
+                    if (!validate_sample(&s, has_prev_seq, prev_seq, &reason)) {
+                        rejected++;
+                        printf("demo_client[guarded]: read[%u] safety=REJECT_CORRUPT "
+                               "reason=%s seq=%u ch0=%d ch1=%d\n",
+                               i, reason, s.seq, s.ch0_mv, s.ch1_mv);
+                        break;
+                    }
+                    has_prev_seq = true;
+                    prev_seq = s.seq;
+                }
+                completed++;
+                printf("demo_client[guarded]: read[%u] seq=%u ch0=%d ch1=%d "
+                       "status=0x%08x\n",
+                       i, s.seq, s.ch0_mv, s.ch1_mv, s.status);
+                break;
+            }
+
+            if (nr >= 0) {
+                if (g->validate) {
+                    rejected++;
+                    printf("demo_client[guarded]: read[%u] safety=REJECT_CORRUPT "
+                           "reason=short_read nr=%zd\n",
+                           i, nr);
+                    break;
+                }
+                fprintf(stderr,
+                        "demo_client[guarded]: read[%u] short/EOF nr=%zd "
+                        "(expected %zu)\n",
+                        i, nr, sizeof(s));
+                close(fd);
+                return 1;
+            }
+
+            bool is_retryable = (g->retry &&
+                                 (err == EAGAIN || err == EIO || err == EINTR ||
+                                  (g->timeout && err == ETIMEDOUT)));
+            if (is_retryable) {
+                if (per_read_retries >= max_retries) {
+                    fprintf(stderr,
+                            "demo_client[guarded]: read[%u] exhausted retries "
+                            "after errno=%d (%s)\n",
+                            i, err, strerror(err));
+                    close(fd);
+                    return 1;
+                }
+                per_read_retries++;
+                total_retries++;
+                fprintf(stderr,
+                        "demo_client[guarded]: read[%u] retry %u/%u "
+                        "errno=%d (%s)\n",
+                        i, per_read_retries, max_retries, err, strerror(err));
+                continue;
+            }
+
+            if (g->reconnect && (err == ENODEV || err == EBADF || err == ENOENT)) {
+                if (per_read_retries >= max_retries) {
+                    fprintf(stderr,
+                            "demo_client[guarded]: read[%u] exhausted retries "
+                            "before reopen errno=%d (%s)\n",
+                            i, err, strerror(err));
+                    close(fd);
+                    return 1;
+                }
+                per_read_retries++;
+                total_retries++;
+                fprintf(stderr,
+                        "demo_client[guarded]: read[%u] vanished/stale "
+                        "errno=%d (%s); reopening %s\n",
+                        i, err, strerror(err), dev_path);
+                close(fd);
+                fd = reopen_device(dev_path, reopen_delay_ms,
+                                   max_reopen_attempts, timeout_ns,
+                                   g->timeout, "guarded");
+                if (fd < 0) {
+                    return 1;
+                }
+                total_reopens++;
+                continue;
+            }
+
+            fprintf(stderr,
+                    "demo_client[guarded]: read[%u] fatal errno=%d (%s)\n",
+                    i, err, strerror(err));
+            close(fd);
+            return 1;
+        }
+    }
+
+    close(fd);
+    printf("demo_client: path=guarded completed=%u/%u rejected=%u retries=%u "
+           "reopens=%u status=PASS\n",
+           completed, nreads, rejected, total_retries, total_reopens);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    (void)setvbuf(stdout, NULL, _IOLBF, 0);
+
     demo_mode_t mode = DEMO_MODE_UNSET;
+    demo_guards_t guards = {false, false, false, false};
     const char *dev_path = SENSOR_PROXY_PATH;
     uint32_t nreads = 6U;
     uint32_t timeout_ms = 200U;
@@ -264,17 +459,45 @@ int main(int argc, char **argv) {
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--naive") == 0) {
-            if (mode == DEMO_MODE_ROBUST) {
+            if (mode == DEMO_MODE_ROBUST || mode == DEMO_MODE_GUARDED) {
                 print_usage(argv[0]);
                 return 2;
             }
             mode = DEMO_MODE_NAIVE;
         } else if (strcmp(argv[i], "--robust") == 0) {
-            if (mode == DEMO_MODE_NAIVE) {
+            if (mode == DEMO_MODE_NAIVE || mode == DEMO_MODE_GUARDED) {
                 print_usage(argv[0]);
                 return 2;
             }
             mode = DEMO_MODE_ROBUST;
+        } else if (strcmp(argv[i], "--guard-timeout") == 0) {
+            if (mode == DEMO_MODE_NAIVE || mode == DEMO_MODE_ROBUST) {
+                print_usage(argv[0]);
+                return 2;
+            }
+            mode = DEMO_MODE_GUARDED;
+            guards.timeout = true;
+        } else if (strcmp(argv[i], "--guard-retry") == 0) {
+            if (mode == DEMO_MODE_NAIVE || mode == DEMO_MODE_ROBUST) {
+                print_usage(argv[0]);
+                return 2;
+            }
+            mode = DEMO_MODE_GUARDED;
+            guards.retry = true;
+        } else if (strcmp(argv[i], "--guard-validate") == 0) {
+            if (mode == DEMO_MODE_NAIVE || mode == DEMO_MODE_ROBUST) {
+                print_usage(argv[0]);
+                return 2;
+            }
+            mode = DEMO_MODE_GUARDED;
+            guards.validate = true;
+        } else if (strcmp(argv[i], "--guard-reconnect") == 0) {
+            if (mode == DEMO_MODE_NAIVE || mode == DEMO_MODE_ROBUST) {
+                print_usage(argv[0]);
+                return 2;
+            }
+            mode = DEMO_MODE_GUARDED;
+            guards.reconnect = true;
         } else if (parse_u32_opt(argc, argv, &i, "--reads", &nreads)) {
             if (nreads == 0U || nreads > 10000U) {
                 print_usage(argv[0]);
@@ -308,6 +531,10 @@ int main(int argc, char **argv) {
     if (mode == DEMO_MODE_ROBUST) {
         return run_robust(dev_path, nreads, timeout_ms, max_retries,
                           reopen_delay_ms);
+    }
+    if (mode == DEMO_MODE_GUARDED) {
+        return run_guarded(dev_path, nreads, timeout_ms, max_retries,
+                           reopen_delay_ms, &guards);
     }
     return run_naive(dev_path, nreads);
 }

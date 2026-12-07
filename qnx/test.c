@@ -12,6 +12,7 @@
  *   2 - Harness error (bad args, trace/yaml error, spawn/mount failure, I/O)
  */
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -44,6 +45,8 @@ static void print_test_usage(void) {
             "[--standin-bin <path>] [--mount <path>] [--eof wrap|zero|error] "
             "[--match relaxed|strict] [--extra-opens reuse|enodev] "
             "[--on-mismatch default|enosys|einval] "
+            "[--expect-substr <s>] [--forbid-substr <s>] "
+            "[--expect-golden <path>] [--golden-prefix <p>] "
             "[--timeout-s <N>] [-v]\n");
 }
 
@@ -56,6 +59,78 @@ static const char *opt_val(int argc, char **argv, int *idx, const char *name) {
         return argv[*idx] + nlen + 1U;
     }
     return NULL;
+}
+
+static int read_bounded_file(const char *path, size_t max_bytes,
+                             char **out_buf, size_t *out_len,
+                             bool *out_overflowed) {
+    *out_buf = NULL;
+    *out_len = 0U;
+    if (out_overflowed != NULL) {
+        *out_overflowed = false;
+    }
+
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        return -1;
+    }
+
+    size_t cap = 4096U;
+    size_t len = 0U;
+    char *buf = malloc(cap + 1U);
+    if (buf == NULL) {
+        fclose(fp);
+        return -1;
+    }
+
+    for (;;) {
+        if (len >= max_bytes) {
+            char extra;
+            if (fread(&extra, 1U, 1U, fp) == 1U) {
+                if (out_overflowed != NULL) {
+                    *out_overflowed = true;
+                }
+                free(buf);
+                fclose(fp);
+                return 0;
+            }
+            break;
+        }
+        size_t avail = cap - len;
+        size_t remain = max_bytes - len;
+        size_t want = (avail < remain) ? avail : remain;
+        if (want == 0U) {
+            size_t new_cap = (cap <= max_bytes / 2U) ? (cap * 2U) : max_bytes;
+            if (new_cap <= cap) {
+                new_cap = max_bytes;
+            }
+            char *nb = realloc(buf, new_cap + 1U);
+            if (nb == NULL) {
+                free(buf);
+                fclose(fp);
+                return -1;
+            }
+            buf = nb;
+            cap = new_cap;
+            continue;
+        }
+        size_t nr = fread(buf + len, 1U, want, fp);
+        len += nr;
+        if (nr < want) {
+            if (ferror(fp)) {
+                free(buf);
+                fclose(fp);
+                return -1;
+            }
+            break;
+        }
+    }
+
+    fclose(fp);
+    buf[len] = '\0';
+    *out_buf = buf;
+    *out_len = len;
+    return 0;
 }
 
 static void sleep_ms(uint32_t ms) {
@@ -194,6 +269,8 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     const char *mismatch_opt = NULL;
     uint32_t timeout_s = 10U;
     bool verbose = false;
+    report_contract_t contract;
+    memset(&contract, 0, sizeof(contract));
 
     static const char *const k_eofs[] = {"wrap", "zero", "error"};
     static const char *const k_matches[] = {"relaxed", "strict"};
@@ -244,6 +321,41 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
                 return 2;
             }
             mismatch_opt = val;
+        } else if ((val = opt_val(argc, argv, &i, "--expect-substr")) != NULL) {
+            if (val[0] == '\0') {
+                fprintf(stderr, "standin test: empty --expect-substr\n");
+                return 2;
+            }
+            if (contract.nexpect_substrs >= REPORT_MAX_CONTRACT_RULES) {
+                fprintf(stderr, "standin test: too many --expect-substr rules (max %u)\n",
+                        (unsigned)REPORT_MAX_CONTRACT_RULES);
+                return 2;
+            }
+            contract.expect_substrs[contract.nexpect_substrs++] = val;
+        } else if ((val = opt_val(argc, argv, &i, "--forbid-substr")) != NULL) {
+            if (val[0] == '\0') {
+                fprintf(stderr, "standin test: empty --forbid-substr\n");
+                return 2;
+            }
+            if (contract.nforbid_substrs >= REPORT_MAX_CONTRACT_RULES) {
+                fprintf(stderr, "standin test: too many --forbid-substr rules (max %u)\n",
+                        (unsigned)REPORT_MAX_CONTRACT_RULES);
+                return 2;
+            }
+            contract.forbid_substrs[contract.nforbid_substrs++] = val;
+        } else if ((val = opt_val(argc, argv, &i, "--expect-golden")) != NULL) {
+            if (val[0] == '\0' || contract.has_golden) {
+                fprintf(stderr, "standin test: invalid or duplicate --expect-golden\n");
+                return 2;
+            }
+            contract.has_golden = true;
+            contract.golden_path = val;
+        } else if ((val = opt_val(argc, argv, &i, "--golden-prefix")) != NULL) {
+            if (val[0] == '\0' || contract.golden_prefix != NULL) {
+                fprintf(stderr, "standin test: invalid or duplicate --golden-prefix\n");
+                return 2;
+            }
+            contract.golden_prefix = val;
         } else if ((val = opt_val(argc, argv, &i, "--timeout-s")) != NULL) {
             char *endp = NULL;
             errno = 0;
@@ -273,6 +385,29 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
         return 2;
     }
 
+    char contract_err[256];
+    if (!report_validate_contract(&contract, contract_err,
+                                  sizeof(contract_err))) {
+        fprintf(stderr, "standin test: %s\n", contract_err);
+        return 2;
+    }
+
+    char *golden_buf = NULL;
+    size_t golden_len = 0U;
+    if (contract.has_golden) {
+        bool golden_overflow = false;
+        if (read_bounded_file(contract.golden_path, REPORT_MAX_STDOUT_BYTES,
+                              &golden_buf, &golden_len, &golden_overflow) != 0 ||
+            golden_overflow) {
+            fprintf(stderr, "standin test: unreadable or oversized golden '%s'\n",
+                    contract.golden_path);
+            free(golden_buf);
+            return 2;
+        }
+        contract.golden_data = golden_buf;
+        contract.golden_len = golden_len;
+    }
+
     /* Pre-flight validate trace and YAML before spawning child processes. */
     matcher_t *preflight_m = NULL;
     matcher_cfg_t mcfg = matcher_default_cfg();
@@ -280,6 +415,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     if (tst != TRACE_OK) {
         fprintf(stderr, "standin test: invalid trace '%s' (err=%d)\n",
                 trace_path, (int)tst);
+        free(golden_buf);
         return 2;
     }
     matcher_free(preflight_m);
@@ -288,6 +424,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     char cfg_err[256];
     if (fault_cfg_load(faults_path, &fcfg, cfg_err, sizeof(cfg_err)) != 0) {
         fprintf(stderr, "standin test: fault YAML error: %s\n", cfg_err);
+        free(golden_buf);
         return 2;
     }
 
@@ -296,6 +433,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
         fprintf(stderr,
                 "standin test: mount path '%s' already exists; stop existing server\n",
                 mount_path);
+        free(golden_buf);
         return 2;
     }
 
@@ -312,6 +450,11 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     snprintf(stats_path, sizeof(stats_path),
              "/tmp/standin_test_stats_%ld.txt", (long)getpid());
     (void)unlink(stats_path);
+
+    char stdout_path[256];
+    snprintf(stdout_path, sizeof(stdout_path),
+             "/tmp/standin_test_stdout_%ld.txt", (long)getpid());
+    (void)unlink(stdout_path);
 
     const char *rargv[24];
     int rargc = 0;
@@ -349,6 +492,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     pid_t replay_pid = fork();
     if (replay_pid < 0) {
         perror("standin test: fork replay");
+        free(golden_buf);
         return 2;
     }
     if (replay_pid == 0) {
@@ -366,6 +510,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
         if (w == replay_pid || w < 0) {
             fprintf(stderr, "standin test: replay failed to start\n");
             (void)unlink(stats_path);
+            free(golden_buf);
             return 2;
         }
         if (lstat(mount_path, &sb) == 0) {
@@ -378,6 +523,7 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
         fprintf(stderr, "standin test: mount '%s' never appeared\n", mount_path);
         (void)stop_and_reap_replay(replay_pid, NULL);
         (void)unlink(stats_path);
+        free(golden_buf);
         return 2;
     }
 
@@ -391,6 +537,17 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
         perror("standin test: sigaction");
         (void)stop_and_reap_replay(replay_pid, NULL);
         (void)unlink(stats_path);
+        free(golden_buf);
+        return 2;
+    }
+
+    int out_fd = open(stdout_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (out_fd < 0) {
+        perror("standin test: open stdout capture");
+        (void)sigaction(SIGALRM, &sa_old, NULL);
+        (void)stop_and_reap_replay(replay_pid, NULL);
+        (void)unlink(stats_path);
+        free(golden_buf);
         return 2;
     }
 
@@ -398,16 +555,24 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     pid_t client_pid = fork();
     if (client_pid < 0) {
         perror("standin test: fork client");
+        close(out_fd);
+        (void)unlink(stdout_path);
         (void)sigaction(SIGALRM, &sa_old, NULL);
         (void)stop_and_reap_replay(replay_pid, NULL);
         (void)unlink(stats_path);
+        free(golden_buf);
         return 2;
     }
     if (client_pid == 0) {
         (void)setpgid(0, 0);
+        if (dup2(out_fd, STDOUT_FILENO) < 0) {
+            _exit(127);
+        }
+        close(out_fd);
         execl("/bin/sh", "sh", "-c", cmd_str, (char *)NULL);
         _exit(127);
     }
+    close(out_fd);
 
     (void)alarm(timeout_s);
     bool client_done = false;
@@ -470,7 +635,9 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
 
     if (replay_died) {
         fprintf(stderr, "standin test: replay exited prematurely\n");
+        (void)unlink(stdout_path);
         (void)unlink(stats_path);
+        free(golden_buf);
         return 2;
     }
 
@@ -478,7 +645,9 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     if (stop_and_reap_replay(replay_pid, &rst) != 0 ||
         !WIFEXITED(rst) || WEXITSTATUS(rst) != 0) {
         fprintf(stderr, "standin test: replay failed clean shutdown\n");
+        (void)unlink(stdout_path);
         (void)unlink(stats_path);
+        free(golden_buf);
         return 2;
     }
 
@@ -488,7 +657,29 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     if (read_rc != 0) {
         fprintf(stderr, "standin test: failed reading stats from '%s'\n",
                 stats_path);
+        (void)unlink(stdout_path);
+        free(golden_buf);
         return 2;
+    }
+
+    char *stdout_buf = NULL;
+    size_t stdout_len = 0U;
+    bool stdout_overflowed = false;
+    bool need_stdout = report_contract_has_rules(&contract);
+    if (need_stdout) {
+        int s_rc = read_bounded_file(stdout_path, REPORT_MAX_STDOUT_BYTES,
+                                     &stdout_buf, &stdout_len,
+                                     &stdout_overflowed);
+        (void)unlink(stdout_path);
+        if (s_rc != 0) {
+            fprintf(stderr, "standin test: failed reading client stdout '%s'\n",
+                    stdout_path);
+            report_stats_free(&stats);
+            free(golden_buf);
+            return 2;
+        }
+    } else {
+        (void)unlink(stdout_path);
     }
 
     char fail_reason[256];
@@ -501,6 +692,17 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
                                           stats.pending_remaining,
                                           fail_reason,
                                           sizeof(fail_reason));
+    if (passed && need_stdout) {
+        char contract_reason[256];
+        if (!report_evaluate_contract(&contract, stdout_buf, stdout_len,
+                                      stdout_overflowed, contract_reason,
+                                      sizeof(contract_reason))) {
+            passed = false;
+            snprintf(fail_reason, sizeof(fail_reason), "%s", contract_reason);
+        }
+    }
+    free(stdout_buf);
+    free(golden_buf);
 
     report_data_t rdata;
     memset(&rdata, 0, sizeof(rdata));

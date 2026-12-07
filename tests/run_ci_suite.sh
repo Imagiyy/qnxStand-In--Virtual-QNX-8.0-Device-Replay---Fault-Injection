@@ -91,6 +91,45 @@ run_test_case() {
         > "${OUT_DIR}/${report_base}.log" 2>&1
     rc=$?
 
+    verify_test_case_result "${label}" "${expected_rc}" "${rc}" "${report_base}" "${html_out}" "${json_out}"
+}
+
+run_test_case_argv() {
+    label=$1
+    expected_rc=$2
+    trace_file=$3
+    faults_file=$4
+    client_cmd=$5
+    timeout_s=$6
+    report_base=$7
+    shift 7
+
+    html_out="${OUT_DIR}/${report_base}.html"
+    json_out="${OUT_DIR}/${report_base}.json"
+    rm -f "${html_out}" "${json_out}"
+
+    "${STANDIN}" test \
+        --trace "${trace_file}" \
+        --faults "${faults_file}" \
+        --cmd "${client_cmd}" \
+        --report "${html_out}" \
+        --json "${json_out}" \
+        --mount "${MOUNT_DEV}" \
+        --timeout-s "${timeout_s}" "$@" \
+        > "${OUT_DIR}/${report_base}.log" 2>&1
+    rc=$?
+
+    verify_test_case_result "${label}" "${expected_rc}" "${rc}" "${report_base}" "${html_out}" "${json_out}"
+}
+
+verify_test_case_result() {
+    label=$1
+    expected_rc=$2
+    rc=$3
+    report_base=$4
+    html_out=$5
+    json_out=$6
+
     if ! assert_clean_target "${label}"; then
         cleanup_procs
         record_case_result 0 "${label}" "rc=${rc}, unclean pidin/mount after case"
@@ -246,6 +285,40 @@ run_test_case "corrupt_vanish_test_client" 0 \
 run_test_case "vanish_robust_recover" 0 \
     "${DEMO_TRACE}" "${FAULTS_DIR}/vanish_recover.yaml" \
     "${DEMO_CLIENT} --robust ${MOUNT_DEV}" 6 "06_vanish_robust" "--eof=error"
+
+# 6b. Missing-guard case: 3 guards without reconnect FAIL (1), all 4 PASS (0)
+run_test_case "vanish_missing_reconnect_fail" 1 \
+    "${DEMO_TRACE}" "${FAULTS_DIR}/vanish_recover.yaml" \
+    "${DEMO_CLIENT} --guard-timeout --guard-retry --guard-validate ${MOUNT_DEV}" 6 "06b_vanish_3guards" "--eof=error"
+
+run_test_case "vanish_all_four_guards_pass" 0 \
+    "${DEMO_TRACE}" "${FAULTS_DIR}/vanish_recover.yaml" \
+    "${DEMO_CLIENT} --guard-timeout --guard-retry --guard-validate --guard-reconnect ${MOUNT_DEV}" 6 "06c_vanish_4guards" "--eof=error"
+
+# 6c. Output contract gates for flip, zero, and stale corruptions
+run_test_case "corrupt_flip_naive_contract_fail" 1 \
+    "${DEMO_TRACE}" "${FAULTS_DIR}/corrupt_flip.yaml" \
+    "${DEMO_CLIENT} --naive ${MOUNT_DEV}" 5 "06d_flip_naive" "--eof=error --forbid-substr ch0=-"
+
+run_test_case "corrupt_flip_guarded_pass" 0 \
+    "${DEMO_TRACE}" "${FAULTS_DIR}/corrupt_flip.yaml" \
+    "${DEMO_CLIENT} --guard-validate ${MOUNT_DEV}" 5 "06e_flip_guarded" "--eof=error --expect-substr safety=REJECT_CORRUPT --forbid-substr ch0=-"
+
+run_test_case_argv "corrupt_zero_naive_contract_fail" 1 \
+    "${DEMO_TRACE}" "${FAULTS_DIR}/corrupt_zero.yaml" \
+    "${DEMO_CLIENT} --naive ${MOUNT_DEV}" 5 "06f_zero_naive" --eof=error --forbid-substr "read[1] seq=0"
+
+run_test_case_argv "corrupt_zero_guarded_pass" 0 \
+    "${DEMO_TRACE}" "${FAULTS_DIR}/corrupt_zero.yaml" \
+    "${DEMO_CLIENT} --guard-validate ${MOUNT_DEV}" 5 "06g_zero_guarded" --eof=error --expect-substr "safety=REJECT_CORRUPT" --forbid-substr "read[1] seq=0"
+
+run_test_case_argv "corrupt_stale_naive_contract_fail" 1 \
+    "${DEMO_TRACE}" "${FAULTS_DIR}/corrupt_stale.yaml" \
+    "${DEMO_CLIENT} --naive ${MOUNT_DEV}" 5 "06h_stale_naive" --eof=error --forbid-substr "read[1] seq=0"
+
+run_test_case_argv "corrupt_stale_guarded_pass" 0 \
+    "${DEMO_TRACE}" "${FAULTS_DIR}/corrupt_stale.yaml" \
+    "${DEMO_CLIENT} --guard-validate ${MOUNT_DEV}" 5 "06i_stale_guarded" --eof=error --expect-substr "safety=REJECT_CORRUPT" --forbid-substr "read[1] seq=0"
 
 # 7. Bad YAML -> Harness error exit 2 (writes no report)
 BAD_YAML="${OUT_DIR}/bad_syntax.yaml"

@@ -1038,3 +1038,185 @@ void report_stats_free(report_stats_t *st) {
     st->nevents = 0U;
 }
 
+static bool mem_contains(const char *haystack, size_t hlen,
+                         const char *needle, size_t nlen) {
+    if (nlen == 0U) {
+        return true;
+    }
+    if (haystack == NULL || needle == NULL || hlen < nlen) {
+        return false;
+    }
+    for (size_t i = 0U; i <= hlen - nlen; i++) {
+        if (memcmp(haystack + i, needle, nlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool report_contract_has_rules(const report_contract_t *c) {
+    if (c == NULL) {
+        return false;
+    }
+    return (c->nexpect_substrs > 0U || c->nforbid_substrs > 0U || c->has_golden);
+}
+
+bool report_validate_contract(const report_contract_t *c,
+                              char *err_buf,
+                              size_t err_cap) {
+    if (err_buf != NULL && err_cap > 0U) {
+        err_buf[0] = '\0';
+    }
+    if (c == NULL) {
+        return true;
+    }
+    if (c->nexpect_substrs > REPORT_MAX_CONTRACT_RULES) {
+        if (err_buf != NULL && err_cap > 0U) {
+            snprintf(err_buf, err_cap, "too many --expect-substr rules (max %u)",
+                     (unsigned)REPORT_MAX_CONTRACT_RULES);
+        }
+        return false;
+    }
+    if (c->nforbid_substrs > REPORT_MAX_CONTRACT_RULES) {
+        if (err_buf != NULL && err_cap > 0U) {
+            snprintf(err_buf, err_cap, "too many --forbid-substr rules (max %u)",
+                     (unsigned)REPORT_MAX_CONTRACT_RULES);
+        }
+        return false;
+    }
+    for (size_t i = 0U; i < c->nexpect_substrs; i++) {
+        if (c->expect_substrs[i] == NULL || c->expect_substrs[i][0] == '\0') {
+            if (err_buf != NULL && err_cap > 0U) {
+                snprintf(err_buf, err_cap, "empty --expect-substr value");
+            }
+            return false;
+        }
+    }
+    for (size_t i = 0U; i < c->nforbid_substrs; i++) {
+        if (c->forbid_substrs[i] == NULL || c->forbid_substrs[i][0] == '\0') {
+            if (err_buf != NULL && err_cap > 0U) {
+                snprintf(err_buf, err_cap, "empty --forbid-substr value");
+            }
+            return false;
+        }
+    }
+    if (c->golden_prefix != NULL) {
+        if (c->golden_prefix[0] == '\0') {
+            if (err_buf != NULL && err_cap > 0U) {
+                snprintf(err_buf, err_cap, "empty --golden-prefix value");
+            }
+            return false;
+        }
+        if (!c->has_golden) {
+            if (err_buf != NULL && err_cap > 0U) {
+                snprintf(err_buf, err_cap,
+                         "--golden-prefix requires --expect-golden");
+            }
+            return false;
+        }
+    }
+    if (c->has_golden && c->golden_data == NULL && c->golden_len > 0U) {
+        if (err_buf != NULL && err_cap > 0U) {
+            snprintf(err_buf, err_cap, "missing golden data");
+        }
+        return false;
+    }
+    return true;
+}
+
+static bool match_golden_filtered(const char *stdout_buf, size_t stdout_len,
+                                  const char *prefix,
+                                  const char *golden_data, size_t golden_len) {
+    if (prefix == NULL) {
+        if (stdout_len != golden_len) {
+            return false;
+        }
+        if (golden_len == 0U) {
+            return true;
+        }
+        return (stdout_buf != NULL && golden_data != NULL &&
+                memcmp(stdout_buf, golden_data, golden_len) == 0);
+    }
+
+    size_t plen = strlen(prefix);
+    size_t gpos = 0U;
+    size_t pos = 0U;
+    while (pos < stdout_len) {
+        const char *nl = memchr(stdout_buf + pos, '\n', stdout_len - pos);
+        size_t line_len = (nl != NULL) ? (size_t)(nl - (stdout_buf + pos)) + 1U
+                                     : (stdout_len - pos);
+        size_t cmp_len = (nl != NULL) ? (line_len - 1U) : line_len;
+        if (cmp_len >= plen && memcmp(stdout_buf + pos, prefix, plen) == 0) {
+            if (gpos + line_len > golden_len) {
+                return false;
+            }
+            if (memcmp(stdout_buf + pos, golden_data + gpos, line_len) != 0) {
+                return false;
+            }
+            gpos += line_len;
+        }
+        pos += line_len;
+    }
+    return (gpos == golden_len);
+}
+
+bool report_evaluate_contract(const report_contract_t *c,
+                              const char *stdout_buf,
+                              size_t stdout_len,
+                              bool stdout_overflowed,
+                              char *reason_buf,
+                              size_t reason_cap) {
+    if (reason_buf != NULL && reason_cap > 0U) {
+        reason_buf[0] = '\0';
+    }
+    if (c == NULL || !report_contract_has_rules(c)) {
+        return true;
+    }
+    if (stdout_overflowed) {
+        if (reason_buf != NULL && reason_cap > 0U) {
+            snprintf(reason_buf, reason_cap,
+                     "CONTRACT_VIOLATION: stdout exceeded max size (%u bytes)",
+                     (unsigned)REPORT_MAX_STDOUT_BYTES);
+        }
+        return false;
+    }
+
+    for (size_t i = 0U; i < c->nexpect_substrs; i++) {
+        const char *sub = c->expect_substrs[i];
+        if (!mem_contains(stdout_buf, stdout_len, sub, strlen(sub))) {
+            if (reason_buf != NULL && reason_cap > 0U) {
+                snprintf(reason_buf, reason_cap,
+                         "CONTRACT_VIOLATION: missing --expect-substr \"%s\"",
+                         sub);
+            }
+            return false;
+        }
+    }
+
+    for (size_t i = 0U; i < c->nforbid_substrs; i++) {
+        const char *sub = c->forbid_substrs[i];
+        if (mem_contains(stdout_buf, stdout_len, sub, strlen(sub))) {
+            if (reason_buf != NULL && reason_cap > 0U) {
+                snprintf(reason_buf, reason_cap,
+                         "CONTRACT_VIOLATION: matched --forbid-substr \"%s\"",
+                         sub);
+            }
+            return false;
+        }
+    }
+
+    if (c->has_golden) {
+        if (!match_golden_filtered(stdout_buf, stdout_len, c->golden_prefix,
+                                   c->golden_data, c->golden_len)) {
+            if (reason_buf != NULL && reason_cap > 0U) {
+                snprintf(reason_buf, reason_cap,
+                         "CONTRACT_VIOLATION: --expect-golden \"%s\" mismatch",
+                         (c->golden_path != NULL) ? c->golden_path : "<golden>");
+            }
+            return false;
+        }
+    }
+
+    return true;
+}
+

@@ -356,12 +356,125 @@ static void test_stats_roundtrip(void) {
     report_stats_free(&out);
 }
 
+static void test_contract_evaluation_and_rendering(void) {
+    char err[256];
+    char reason[256];
+    report_contract_t c;
+    memset(&c, 0, sizeof(c));
+    assert(!report_contract_has_rules(&c));
+    assert(report_validate_contract(&c, err, sizeof(err)));
+
+    /* Bad arguments */
+    c.nexpect_substrs = REPORT_MAX_CONTRACT_RULES + 1U;
+    assert(!report_validate_contract(&c, err, sizeof(err)));
+    c.nexpect_substrs = 0U;
+
+    c.nforbid_substrs = REPORT_MAX_CONTRACT_RULES + 1U;
+    assert(!report_validate_contract(&c, err, sizeof(err)));
+    c.nforbid_substrs = 0U;
+
+    c.expect_substrs[0] = "";
+    c.nexpect_substrs = 1U;
+    assert(!report_validate_contract(&c, err, sizeof(err)));
+    c.nexpect_substrs = 0U;
+
+    c.forbid_substrs[0] = "";
+    c.nforbid_substrs = 1U;
+    assert(!report_validate_contract(&c, err, sizeof(err)));
+    c.nforbid_substrs = 0U;
+
+    c.golden_prefix = "demo_client[";
+    assert(!report_validate_contract(&c, err, sizeof(err)));
+    c.golden_prefix = NULL;
+
+    /* expect-substr + forbid-substr matching and failing */
+    memset(&c, 0, sizeof(c));
+    c.expect_substrs[0] = "safety=REJECT_CORRUPT";
+    c.nexpect_substrs = 1U;
+    c.forbid_substrs[0] = "ch0=-";
+    c.nforbid_substrs = 1U;
+    assert(report_validate_contract(&c, err, sizeof(err)));
+    assert(report_contract_has_rules(&c));
+
+    const char *good_out = "demo_client[guarded]: read[0] seq=0 ch0=10\n"
+                           "demo_client[guarded]: read[1] safety=REJECT_CORRUPT\n";
+    assert(report_evaluate_contract(&c, good_out, strlen(good_out), false,
+                                    reason, sizeof(reason)));
+    assert(reason[0] == '\0');
+
+    const char *missing_exp = "demo_client[naive]: read[0] seq=0 ch0=10\n";
+    assert(!report_evaluate_contract(&c, missing_exp, strlen(missing_exp), false,
+                                     reason, sizeof(reason)));
+    assert(strncmp(reason, "CONTRACT_VIOLATION:", 19) == 0);
+
+    const char *hit_forbid = "demo_client[guarded]: read[1] safety=REJECT_CORRUPT\n"
+                             "demo_client[guarded]: read[2] ch0=-999\n";
+    assert(!report_evaluate_contract(&c, hit_forbid, strlen(hit_forbid), false,
+                                     reason, sizeof(reason)));
+    assert(strncmp(reason, "CONTRACT_VIOLATION:", 19) == 0);
+
+    /* Overflow */
+    assert(!report_evaluate_contract(&c, good_out, strlen(good_out), true,
+                                     reason, sizeof(reason)));
+    assert(strncmp(reason, "CONTRACT_VIOLATION:", 19) == 0);
+
+    /* Golden exact and prefix-filtered */
+    memset(&c, 0, sizeof(c));
+    const char *golden_exact = "line1\nline2\n";
+    c.has_golden = true;
+    c.golden_path = "g.txt";
+    c.golden_data = golden_exact;
+    c.golden_len = strlen(golden_exact);
+    assert(report_evaluate_contract(&c, golden_exact, strlen(golden_exact), false,
+                                    reason, sizeof(reason)));
+    assert(!report_evaluate_contract(&c, "line1\nlineX\n", 12U, false,
+                                     reason, sizeof(reason)));
+    assert(strncmp(reason, "CONTRACT_VIOLATION:", 19) == 0);
+
+    c.golden_prefix = "DATA:";
+    const char *golden_filt = "DATA:1\nDATA:2\n";
+    c.golden_data = golden_filt;
+    c.golden_len = strlen(golden_filt);
+    const char *prefixed_out = "HDR:start\nDATA:1\nINFO:ok\nDATA:2\n";
+    assert(report_evaluate_contract(&c, prefixed_out, strlen(prefixed_out), false,
+                                    reason, sizeof(reason)));
+    const char *prefixed_bad = "HDR:start\nDATA:1\nDATA:3\n";
+    assert(!report_evaluate_contract(&c, prefixed_bad, strlen(prefixed_bad), false,
+                                     reason, sizeof(reason)));
+
+    /* HTML & JSON rendering + escaping of client text in CONTRACT_VIOLATION */
+    memset(&c, 0, sizeof(c));
+    c.forbid_substrs[0] = "<script>\"&'";
+    c.nforbid_substrs = 1U;
+    const char *xss_out = "bad <script>\"&' output\n";
+    assert(!report_evaluate_contract(&c, xss_out, strlen(xss_out), false,
+                                     reason, sizeof(reason)));
+    assert(strncmp(reason, "CONTRACT_VIOLATION:", 19) == 0);
+
+    report_data_t d = make_golden_fixture(NULL, 0U);
+    d.passed = false;
+    d.fail_reason = reason;
+    char *json = report_render_json(&d, NULL);
+    assert(json != NULL);
+    assert(strstr(json, "CONTRACT_VIOLATION:") != NULL);
+    assert(strstr(json, "\\\"&'") != NULL);
+    free(json);
+
+    char *html = report_render_html(&d, NULL);
+    assert(html != NULL);
+    assert(strstr(html, "CONTRACT_VIOLATION:") != NULL);
+    assert(strstr(html, "<script>") == NULL);
+    assert(strstr(html, "&lt;script&gt;&quot;&amp;&#39;") != NULL);
+    free(html);
+}
+
 int main(void) {
     test_golden_files();
     test_fail_banner_and_escaping();
     test_empty_null_and_file_roundtrip();
     test_verdict_evaluation();
     test_stats_roundtrip();
+    test_contract_evaluation_and_rendering();
     printf("test_report: all tests passed\n");
     return 0;
 }
