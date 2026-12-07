@@ -10,6 +10,8 @@
 #define TRACE_MAGIC               "SINTRC01"
 #define TRACE_MAGIC_LEN           8U
 #define TRACE_VERSION             1U
+#define TRACE_VERSION_CRC         2U
+#define TRACE_CRC_SIZE            4U
 #define TRACE_ENDIAN_LE           1U
 
 #define TRACE_HEADER_SIZE         24U

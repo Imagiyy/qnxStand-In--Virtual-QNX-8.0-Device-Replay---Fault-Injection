@@ -36,7 +36,7 @@ static void test_header_codec_and_errors(void) {
     assert(trace_decode_header(bad, &out) == TRACE_ERR_MAGIC);
 
     memcpy(bad, buf, sizeof(bad));
-    bad[8] = 2U;
+    bad[8] = 99U;
     assert(trace_decode_header(bad, &out) == TRACE_ERR_VERSION);
 
     memcpy(bad, buf, sizeof(bad));
@@ -245,6 +245,44 @@ static void test_dump_json_line(void) {
     fclose(fp);
 }
 
+static void test_v2_crc32c_roundtrip_and_corruption(void) {
+    const char *path = "build/host/test_v2_crc.bin";
+    uint8_t payload[4] = {0x12, 0x34, 0x56, 0x78};
+    trace_record_t rec = {
+        .op = TRACE_OP_READ, .seq = 1U, .ocb_id = 1U,
+        .flags_or_dcmd = 4U, .ret = 4, .out_len = 4U, .out = payload
+    };
+
+    trace_writer_t *w = NULL;
+    assert(trace_writer_open_version(&w, path, 555ULL, TRACE_VERSION_CRC) == TRACE_OK);
+    assert(trace_writer_append(w, &rec) == TRACE_OK);
+    assert(trace_writer_close(w) == TRACE_OK);
+
+    trace_reader_t *r = NULL;
+    trace_header_t hdr;
+    assert(trace_reader_open(&r, path, &hdr) == TRACE_OK);
+    assert(hdr.version == TRACE_VERSION_CRC);
+    trace_record_t got;
+    assert(trace_reader_next(r, &got) == TRACE_OK);
+    assert(got.out_len == 4U && memcmp(got.out, payload, 4U) == 0);
+    trace_record_free(&got);
+    assert(trace_reader_next(r, &got) == TRACE_EOF);
+    trace_reader_close(r);
+
+    /* Flip one payload byte and verify CRC catches it */
+    FILE *fp = fopen(path, "r+b");
+    assert(fp != NULL);
+    assert(fseek(fp, (long)(TRACE_HEADER_SIZE + TRACE_REC_FIXED_SIZE + 1U), SEEK_SET) == 0);
+    uint8_t flipped = 0xFFU;
+    assert(fwrite(&flipped, 1U, 1U, fp) == 1U);
+    fclose(fp);
+
+    assert(trace_reader_open(&r, path, &hdr) == TRACE_OK);
+    assert(trace_reader_next(r, &got) == TRACE_ERR_CORRUPT);
+    trace_reader_close(r);
+    (void)remove(path);
+}
+
 int main(void) {
     test_header_codec_and_errors();
     test_roundtrip_all_ops();
@@ -252,6 +290,7 @@ int main(void) {
     test_unclosed_stale_record_count();
     test_corrupt_and_limits();
     test_dump_json_line();
+    test_v2_crc32c_roundtrip_and_corruption();
     printf("test_trace: all tests passed\n");
     return 0;
 }

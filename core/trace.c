@@ -11,12 +11,30 @@
 
 struct trace_writer {
     FILE    *fp;
+    uint16_t version;
     uint32_t count;
 };
 
 struct trace_reader {
-    FILE *fp;
+    FILE    *fp;
+    uint16_t version;
 };
+
+uint32_t trace_crc32c(const void *data, size_t len) {
+    const uint8_t *bytes = (const uint8_t *)data;
+    uint32_t crc = 0xFFFFFFFFU;
+    if (bytes == NULL) {
+        return 0U;
+    }
+    for (size_t i = 0U; i < len; i++) {
+        crc ^= (uint32_t)bytes[i];
+        for (int b = 0; b < 8; b++) {
+            uint32_t mask = (crc & 1U) ? 0x82F63B78U : 0U;
+            crc = (crc >> 1) ^ mask;
+        }
+    }
+    return crc ^ 0xFFFFFFFFU;
+}
 
 static void put_u16_le(uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)(v & 0xFFU);
@@ -81,7 +99,7 @@ trace_status_t trace_decode_header(const uint8_t in[TRACE_HEADER_SIZE],
         return TRACE_ERR_MAGIC;
     }
     uint16_t ver = get_u16_le(in + 8U);
-    if (ver != TRACE_VERSION) {
+    if (ver != TRACE_VERSION && ver != TRACE_VERSION_CRC) {
         return TRACE_ERR_VERSION;
     }
     uint16_t endian = get_u16_le(in + 10U);
@@ -200,10 +218,15 @@ trace_status_t trace_decode_record(const uint8_t *buf, size_t len,
     return TRACE_OK;
 }
 
-trace_status_t trace_writer_open(trace_writer_t **out_w, const char *path,
-                                 uint64_t wall_start_ns) {
+trace_status_t trace_writer_open_version(trace_writer_t **out_w,
+                                         const char *path,
+                                         uint64_t wall_start_ns,
+                                         uint16_t version) {
     if (out_w == NULL || path == NULL) {
         return TRACE_ERR_ARG;
+    }
+    if (version != TRACE_VERSION && version != TRACE_VERSION_CRC) {
+        return TRACE_ERR_VERSION;
     }
     *out_w = NULL;
 
@@ -213,7 +236,7 @@ trace_status_t trace_writer_open(trace_writer_t **out_w, const char *path,
     }
 
     trace_header_t hdr = {
-        .version = TRACE_VERSION,
+        .version = version,
         .endian = TRACE_ENDIAN_LE,
         .wall_start_ns = wall_start_ns,
         .record_count = 0U
@@ -236,9 +259,15 @@ trace_status_t trace_writer_open(trace_writer_t **out_w, const char *path,
         return TRACE_ERR_NOMEM;
     }
     w->fp = fp;
+    w->version = version;
     w->count = 0U;
     *out_w = w;
     return TRACE_OK;
+}
+
+trace_status_t trace_writer_open(trace_writer_t **out_w, const char *path,
+                                 uint64_t wall_start_ns) {
+    return trace_writer_open_version(out_w, path, wall_start_ns, TRACE_VERSION);
 }
 
 trace_status_t trace_writer_append(trace_writer_t *w,
@@ -250,17 +279,23 @@ trace_status_t trace_writer_append(trace_writer_t *w,
         return TRACE_ERR_CORRUPT;
     }
 
-    size_t cap = (size_t)TRACE_REC_FIXED_SIZE + rec->in_len + rec->out_len;
-    uint8_t *buf = malloc(cap);
+    size_t rec_cap = (size_t)TRACE_REC_FIXED_SIZE + rec->in_len + rec->out_len;
+    size_t extra = (w->version == TRACE_VERSION_CRC) ? TRACE_CRC_SIZE : 0U;
+    uint8_t *buf = malloc(rec_cap + extra);
     if (buf == NULL) {
         return TRACE_ERR_NOMEM;
     }
 
     size_t sz = 0U;
-    trace_status_t st = trace_encode_record(buf, cap, rec, &sz);
+    trace_status_t st = trace_encode_record(buf, rec_cap, rec, &sz);
     if (st != TRACE_OK) {
         free(buf);
         return st;
+    }
+    if (w->version == TRACE_VERSION_CRC) {
+        uint32_t crc = trace_crc32c(buf, sz);
+        put_u32_le(buf + sz, crc);
+        sz += TRACE_CRC_SIZE;
     }
 
     size_t nw = fwrite(buf, 1U, sz, w->fp);
@@ -328,6 +363,7 @@ trace_status_t trace_reader_open(trace_reader_t **out_r, const char *path,
         return TRACE_ERR_NOMEM;
     }
     r->fp = fp;
+    r->version = hdr->version;
     *out_r = r;
     return TRACE_OK;
 }
@@ -372,6 +408,22 @@ trace_status_t trace_reader_next(trace_reader_t *r, trace_record_t *rec) {
             int io_err = ferror(r->fp);
             free(full);
             return io_err ? TRACE_ERR_IO : TRACE_ERR_TRUNCATED;
+        }
+    }
+
+    if (r->version == TRACE_VERSION_CRC) {
+        uint8_t crc_buf[TRACE_CRC_SIZE];
+        size_t cgot = fread(crc_buf, 1U, TRACE_CRC_SIZE, r->fp);
+        if (cgot != TRACE_CRC_SIZE) {
+            int io_err = ferror(r->fp);
+            free(full);
+            return io_err ? TRACE_ERR_IO : TRACE_ERR_TRUNCATED;
+        }
+        uint32_t expected_crc = get_u32_le(crc_buf);
+        uint32_t actual_crc = trace_crc32c(full, total_len);
+        if (expected_crc != actual_crc) {
+            free(full);
+            return TRACE_ERR_CORRUPT;
         }
     }
 

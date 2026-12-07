@@ -13,6 +13,8 @@
 typedef struct trace_writer trace_writer_t;
 typedef struct trace_reader trace_reader_t;
 
+uint32_t       trace_crc32c(const void *data, size_t len);
+
 trace_status_t trace_encode_header(uint8_t out[TRACE_HEADER_SIZE],
                                    const trace_header_t *hdr);
 trace_status_t trace_decode_header(const uint8_t in[TRACE_HEADER_SIZE],
@@ -26,6 +28,10 @@ trace_status_t trace_decode_record(const uint8_t *buf, size_t len,
 
 trace_status_t trace_writer_open(trace_writer_t **out_w, const char *path,
                                  uint64_t wall_start_ns);
+trace_status_t trace_writer_open_version(trace_writer_t **out_w,
+                                         const char *path,
+                                         uint64_t wall_start_ns,
+                                         uint16_t version);
 trace_status_t trace_writer_append(trace_writer_t *w,
                                    const trace_record_t *rec);
 trace_status_t trace_writer_close(trace_writer_t *w);
