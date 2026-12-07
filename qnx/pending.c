@@ -63,6 +63,7 @@ typedef struct pending_entry {
   timer_t timer;
 #endif
   bool timer_armed;
+  bool ignore_unblock;
   struct pending_entry *next;
 } pending_t;
 
@@ -325,11 +326,20 @@ int pending_arm_delay_iov(pending_queue_t *q, int rcvid, uint8_t op,
   return 0;
 }
 
-int pending_park_hang(pending_queue_t *q, int rcvid, uint8_t op, void *ocb) {
+int pending_park_hang_ex(pending_queue_t *q, int rcvid, uint8_t op, void *ocb,
+                         bool ignore_unblock) {
   pending_t *e = NULL;
   uint64_t id = pending_enqueue_iov(q, rcvid, PENDING_HANG, op, 0L, NULL, 0U,
                                     NULL, 0U, ocb, &e);
-  return (id != 0ULL) ? 0 : -1;
+  if (id == 0ULL || e == NULL) {
+    return -1;
+  }
+  e->ignore_unblock = ignore_unblock;
+  return 0;
+}
+
+int pending_park_hang(pending_queue_t *q, int rcvid, uint8_t op, void *ocb) {
+  return pending_park_hang_ex(q, rcvid, op, ocb, false);
 }
 
 int pending_handle_pulse(pending_queue_t *q, uint64_t id) {
@@ -355,19 +365,48 @@ int pending_handle_pulse(pending_queue_t *q, uint64_t id) {
   return (rc == -1) ? -1 : 1;
 }
 
-bool pending_handle_unblock(pending_queue_t *q, int rcvid) {
-  pending_t *e = pending_take_by_rcvid(q, rcvid);
-  if (e == NULL) {
-    return false;
+int pending_handle_unblock_ex(pending_queue_t *q, int rcvid) {
+  if (q == NULL) {
+    return 0;
   }
-  if (e->timer_armed) {
-    (void)timer_delete(e->timer);
-    e->timer_armed = false;
+  pthread_mutex_lock(&q->lock);
+  pending_t **cur = &q->head;
+  pending_t *found = NULL;
+  bool ignored = false;
+  while (*cur != NULL) {
+    if ((*cur)->rcvid == rcvid) {
+      if ((*cur)->ignore_unblock) {
+        ignored = true;
+        break;
+      }
+      found = *cur;
+      *cur = found->next;
+      found->next = NULL;
+      q->count--;
+      break;
+    }
+    cur = &(*cur)->next;
   }
-  (void)MsgError((rcvid_t)e->rcvid, EINTR);
+  pthread_mutex_unlock(&q->lock);
+
+  if (ignored) {
+    return 2;
+  }
+  if (found == NULL) {
+    return 0;
+  }
+  if (found->timer_armed) {
+    (void)timer_delete(found->timer);
+    found->timer_armed = false;
+  }
+  (void)MsgError((rcvid_t)found->rcvid, EINTR);
   q->unblocks_observed++;
-  pending_entry_free(e);
-  return true;
+  pending_entry_free(found);
+  return 1;
+}
+
+bool pending_handle_unblock(pending_queue_t *q, int rcvid) {
+  return pending_handle_unblock_ex(q, rcvid) == 1;
 }
 
 void pending_drain_shutdown(pending_queue_t *q) {

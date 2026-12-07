@@ -56,8 +56,11 @@ int              pending_arm_delay_iov(pending_queue_t *q, int rcvid,
                                        void *ocb, uint32_t delay_ms);
 int              pending_park_hang(pending_queue_t *q, int rcvid, uint8_t op,
                                    void *ocb);
+int              pending_park_hang_ex(pending_queue_t *q, int rcvid, uint8_t op,
+                                      void *ocb, bool ignore_unblock);
 int              pending_handle_pulse(pending_queue_t *q, uint64_t id);
 bool             pending_handle_unblock(pending_queue_t *q, int rcvid);
+int              pending_handle_unblock_ex(pending_queue_t *q, int rcvid);
 void             pending_drain_shutdown(pending_queue_t *q);
 
 #define UNUSED(x) ((void)(x))
@@ -362,8 +365,8 @@ static int replay_io_read(resmgr_context_t *ctp, io_read_t *msg,
         }
         if (fdec.triggered && fdec.action == FAULT_ACT_HANG &&
             g_pending_q != NULL) {
-            if (pending_park_hang(g_pending_q, (int)ctp->rcvid, TRACE_OP_READ,
-                                  ocb) == 0) {
+            if (pending_park_hang_ex(g_pending_q, (int)ctp->rcvid, TRACE_OP_READ,
+                                     ocb, fdec.ignore_unblock) == 0) {
                 record_event(sid, TRACE_OP_READ, req_u32, 0, 0, true, &fdec,
                              "parked_hang");
                 return _RESMGR_NOREPLY;
@@ -599,8 +602,8 @@ static int replay_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
         }
         if (fdec.triggered && fdec.action == FAULT_ACT_HANG &&
             g_pending_q != NULL) {
-            if (pending_park_hang(g_pending_q, (int)ctp->rcvid, TRACE_OP_DEVCTL,
-                                  ocb) == 0) {
+            if (pending_park_hang_ex(g_pending_q, (int)ctp->rcvid, TRACE_OP_DEVCTL,
+                                     ocb, fdec.ignore_unblock) == 0) {
                 record_event(sid, TRACE_OP_DEVCTL, (uint32_t)dcmd, 0, 0,
                              true, &fdec, "parked_hang");
                 return _RESMGR_NOREPLY;
@@ -678,22 +681,33 @@ static int replay_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
 static int replay_io_unblock(resmgr_context_t *ctp, io_pulse_t *msg,
                              RESMGR_OCB_T *ocb) {
     g_api_io_unblock++;
-    if (g_pending_q != NULL &&
-        pending_handle_unblock(g_pending_q, (int)ctp->rcvid)) {
-        uint32_t sid = (ocb != NULL && ocb->session != NULL)
-                           ? matcher_session_id(ocb->session)
-                           : 0U;
-        fault_decision_t fdec;
-        memset(&fdec, 0, sizeof(fdec));
-        fdec.triggered = true;
-        fdec.action = FAULT_ACT_HANG;
-        record_event(sid, TRACE_OP_READ, 0U, -1, EINTR, true, &fdec,
-                     "unblocked_eintr");
-        if (g_verbose) {
-            fprintf(stderr, "standin replay: unblocked rcvid=%d\n",
-                    (int)ctp->rcvid);
+    if (g_pending_q != NULL) {
+        int ures = pending_handle_unblock_ex(g_pending_q, (int)ctp->rcvid);
+        if (ures == 1 || ures == 2) {
+            uint32_t sid = (ocb != NULL && ocb->session != NULL)
+                               ? matcher_session_id(ocb->session)
+                               : 0U;
+            fault_decision_t fdec;
+            memset(&fdec, 0, sizeof(fdec));
+            fdec.triggered = true;
+            fdec.action = FAULT_ACT_HANG;
+            if (ures == 2) {
+                record_event(sid, TRACE_OP_READ, 0U, 0, 0, true, &fdec,
+                             "unblock ignored");
+                if (g_verbose) {
+                    fprintf(stderr, "standin replay: unblock ignored rcvid=%d\n",
+                            (int)ctp->rcvid);
+                }
+            } else {
+                record_event(sid, TRACE_OP_READ, 0U, -1, EINTR, true, &fdec,
+                             "unblocked_eintr");
+                if (g_verbose) {
+                    fprintf(stderr, "standin replay: unblocked rcvid=%d\n",
+                            (int)ctp->rcvid);
+                }
+            }
+            return _RESMGR_NOREPLY;
         }
-        return _RESMGR_NOREPLY;
     }
     return iofunc_unblock_default(ctp, msg, &ocb->hdr);
 }

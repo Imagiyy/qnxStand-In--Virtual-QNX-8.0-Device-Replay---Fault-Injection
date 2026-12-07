@@ -83,6 +83,7 @@ void fault_engine_eval(fault_engine_t *eng, const fault_req_t *req,
         dec->corrupt_offset = r->corrupt_offset;
         dec->corrupt_mask = r->corrupt_mask;
         dec->corrupt_len = r->corrupt_len;
+        dec->ignore_unblock = r->ignore_unblock;
 
         eng->injected_total++;
         if ((unsigned)r->action < 6U) {

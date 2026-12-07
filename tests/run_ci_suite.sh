@@ -320,6 +320,21 @@ run_test_case_argv "corrupt_stale_guarded_pass" 0 \
     "${DEMO_TRACE}" "${FAULTS_DIR}/corrupt_stale.yaml" \
     "${DEMO_CLIENT} --guard-validate ${MOUNT_DEV}" 5 "06i_stale_guarded" --eof=error --expect-substr "safety=REJECT_CORRUPT" --forbid-substr "read[1] seq=0"
 
+# 6d. Uncooperative hang (ignore_unblock: true): --robust FAILs (watchdog timeout), --isolated PASSes
+run_test_case "hang_uncoop_robust_fail" 1 \
+    "${DEMO_TRACE}" "${FAULTS_DIR}/hang_uncoop_read3.yaml" \
+    "${DEMO_CLIENT} --robust ${MOUNT_DEV}" 2 "06j_uncoop_robust" "--eof=error"
+
+run_test_case_argv "hang_uncoop_isolated_pass" 0 \
+    "${DEMO_TRACE}" "${FAULTS_DIR}/hang_uncoop_read3.yaml" \
+    "${DEMO_CLIENT} --isolated ${MOUNT_DEV}" 5 "06k_uncoop_isolated" --eof=error --expect-substr "safety=SAFE_STATE"
+
+if ! grep "unblock ignored" "${OUT_DIR}/06j_uncoop_robust.json" >/dev/null 2>&1; then
+    record_case_result 0 "hang_uncoop_robust_event" "missing 'unblock ignored' in report JSON"
+else
+    record_case_result 1 "hang_uncoop_robust_event" "found 'unblock ignored' in report JSON"
+fi
+
 # 7. Bad YAML -> Harness error exit 2 (writes no report)
 BAD_YAML="${OUT_DIR}/bad_syntax.yaml"
 cat > "${BAD_YAML}" <<'EOF'

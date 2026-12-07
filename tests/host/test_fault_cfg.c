@@ -248,6 +248,56 @@ static void test_fuzz_mutations(void) {
            iters, base_len + 1U, init_seed);
 }
 
+static void test_ignore_unblock_parsing(void) {
+    fault_cfg_t cfg;
+    char err[256];
+
+    const char *y_true =
+        "scenario: hang_uncoop\n"
+        "rules:\n"
+        "  - match: { op: READ, occurrence: 3 }\n"
+        "    action: hang\n"
+        "    ignore_unblock: true\n";
+    assert(fault_cfg_parse_str(y_true, &cfg, err, sizeof(err)) == 0);
+    assert(cfg.nrules == 1U && cfg.rules[0].ignore_unblock);
+
+    const char *y_false =
+        "scenario: hang_coop_false\n"
+        "rules:\n"
+        "  - match: { op: READ, occurrence: 3 }\n"
+        "    action: hang\n"
+        "    ignore_unblock: false\n";
+    assert(fault_cfg_parse_str(y_false, &cfg, err, sizeof(err)) == 0);
+    assert(cfg.nrules == 1U && !cfg.rules[0].ignore_unblock);
+
+    const char *y_omit =
+        "scenario: hang_coop_omit\n"
+        "rules:\n"
+        "  - match: { op: READ, occurrence: 3 }\n"
+        "    action: hang\n";
+    assert(fault_cfg_parse_str(y_omit, &cfg, err, sizeof(err)) == 0);
+    assert(cfg.nrules == 1U && !cfg.rules[0].ignore_unblock);
+
+    const char *y_bad_val =
+        "scenario: hang_bad_val\n"
+        "rules:\n"
+        "  - match: { op: READ, occurrence: 3 }\n"
+        "    action: hang\n"
+        "    ignore_unblock: maybe\n";
+    assert(fault_cfg_parse_str(y_bad_val, &cfg, err, sizeof(err)) != 0);
+    assert(err[0] != '\0');
+
+    const char *y_wrong_act =
+        "scenario: errno_ignore_unblock\n"
+        "rules:\n"
+        "  - match: { op: READ, occurrence: 3 }\n"
+        "    action: errno\n"
+        "    value: EIO\n"
+        "    ignore_unblock: true\n";
+    assert(fault_cfg_parse_str(y_wrong_act, &cfg, err, sizeof(err)) != 0);
+    assert(err[0] != '\0');
+}
+
 int main(void) {
     test_valid_full_spec();
     test_nonzero_exit_and_symbolic_errnos();
@@ -255,6 +305,7 @@ int main(void) {
     test_check_against_trace();
     test_fault_suite_files();
     test_fuzz_mutations();
+    test_ignore_unblock_parsing();
     printf("test_fault_cfg: all tests passed\n");
     return 0;
 }

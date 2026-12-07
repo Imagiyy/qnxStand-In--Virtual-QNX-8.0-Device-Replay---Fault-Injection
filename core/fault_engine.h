@@ -36,6 +36,7 @@ typedef struct fault_decision {
     uint32_t             corrupt_offset;
     uint8_t              corrupt_mask;
     uint32_t             corrupt_len;
+    bool                 ignore_unblock;
 } fault_decision_t;
 
 typedef struct fault_engine {

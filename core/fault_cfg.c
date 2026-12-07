@@ -30,6 +30,7 @@ typedef struct rule_parse_state {
     bool has_value;
     bool has_ms;
     bool has_mode;
+    bool has_ignore_unblock;
 } rule_parse_state_t;
 
 typedef struct parser_ctx {
@@ -350,6 +351,9 @@ static int finalize_current_rule(parser_ctx_t *p) {
     if (rule->action == FAULT_ACT_CORRUPT && !rs->has_mode) {
         return fail_line(p, lno, "corrupt action requires mode");
     }
+    if (rs->has_ignore_unblock && rule->action != FAULT_ACT_HANG) {
+        return fail_line(p, lno, "ignore_unblock is only valid on hang rules");
+    }
     p->in_rule = false;
     return 0;
 }
@@ -429,6 +433,11 @@ static int apply_rule_kv(parser_ctx_t *p, uint32_t line_no,
         if (parse_u32_val(v, &rule->recover_after_ms) != 0) {
             return fail_line(p, line_no, "invalid recover_after_ms");
         }
+    } else if (strcmp(k, "ignore_unblock") == 0) {
+        if (parse_bool_val(v, &rule->ignore_unblock) != 0) {
+            return fail_line(p, line_no, "ignore_unblock must be true or false");
+        }
+        rs->has_ignore_unblock = true;
     } else {
         return fail_line(p, line_no, "unknown key in rule");
     }

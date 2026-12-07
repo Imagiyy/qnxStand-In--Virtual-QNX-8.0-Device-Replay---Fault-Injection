@@ -609,6 +609,37 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     (void)alarm(0U);
     (void)sigaction(SIGALRM, &sa_old, NULL);
 
+    if (replay_died) {
+        if (!client_done) {
+            (void)terminate_process_group(client_pid, NULL, NULL);
+        }
+        fprintf(stderr, "standin test: replay exited prematurely\n");
+        (void)unlink(stdout_path);
+        (void)unlink(stats_path);
+        free(golden_buf);
+        return 2;
+    }
+
+    /*
+     * Critical teardown order:
+     * 1. Verdict timeout is already latched in client_timed_out.
+     * 2. Stop replay first so pending_drain_shutdown() releases parked requests
+     *    with MsgError(rcvid, ENODEV).
+     * 3. Only then wait for and reap the client process group.
+     */
+    int rst = 0;
+    if (stop_and_reap_replay(replay_pid, &rst) != 0 ||
+        !WIFEXITED(rst) || WEXITSTATUS(rst) != 0) {
+        if (!client_done) {
+            (void)terminate_process_group(client_pid, NULL, NULL);
+        }
+        fprintf(stderr, "standin test: replay failed clean shutdown\n");
+        (void)unlink(stdout_path);
+        (void)unlink(stats_path);
+        free(golden_buf);
+        return 2;
+    }
+
     int client_exit_code = 124;
     const char *watchdog_sig = NULL;
     if (!client_done) {
@@ -631,24 +662,6 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
         client_exit_code = WEXITSTATUS(cst);
     } else if (WIFSIGNALED(cst)) {
         client_exit_code = 128 + WTERMSIG(cst);
-    }
-
-    if (replay_died) {
-        fprintf(stderr, "standin test: replay exited prematurely\n");
-        (void)unlink(stdout_path);
-        (void)unlink(stats_path);
-        free(golden_buf);
-        return 2;
-    }
-
-    int rst = 0;
-    if (stop_and_reap_replay(replay_pid, &rst) != 0 ||
-        !WIFEXITED(rst) || WEXITSTATUS(rst) != 0) {
-        fprintf(stderr, "standin test: replay failed clean shutdown\n");
-        (void)unlink(stdout_path);
-        (void)unlink(stats_path);
-        free(golden_buf);
-        return 2;
     }
 
     report_stats_t stats;

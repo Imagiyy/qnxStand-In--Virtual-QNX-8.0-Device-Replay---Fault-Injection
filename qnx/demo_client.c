@@ -16,16 +16,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/neutrino.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "sensor_proto.h"
 
 typedef enum demo_mode {
-    DEMO_MODE_UNSET   = 0,
-    DEMO_MODE_NAIVE   = 1,
-    DEMO_MODE_ROBUST  = 2,
-    DEMO_MODE_GUARDED = 3
+    DEMO_MODE_UNSET    = 0,
+    DEMO_MODE_NAIVE    = 1,
+    DEMO_MODE_ROBUST   = 2,
+    DEMO_MODE_GUARDED  = 3,
+    DEMO_MODE_ISOLATED = 4
 } demo_mode_t;
 
 typedef struct demo_guards {
@@ -37,7 +39,7 @@ typedef struct demo_guards {
 
 static void print_usage(const char *prog) {
     fprintf(stderr,
-            "Usage: %s [--naive | --robust | [--guard-timeout] [--guard-retry] "
+            "Usage: %s [--naive | --robust | --isolated | [--guard-timeout] [--guard-retry] "
             "[--guard-validate] [--guard-reconnect]] [--reads N] [--timeout-ms N] "
             "[--max-retries N] [--reopen-delay-ms N] [dev_path]\n",
             prog);
@@ -354,8 +356,8 @@ static int run_guarded(const char *dev_path, uint32_t nreads,
                     if (!validate_sample(&s, has_prev_seq, prev_seq, &reason)) {
                         rejected++;
                         printf("demo_client[guarded]: read[%u] safety=REJECT_CORRUPT "
-                               "reason=%s seq=%u ch0=%d ch1=%d\n",
-                               i, reason, s.seq, s.ch0_mv, s.ch1_mv);
+                               "reason=%s\n",
+                               i, reason);
                         break;
                     }
                     has_prev_seq = true;
@@ -446,6 +448,77 @@ static int run_guarded(const char *dev_path, uint32_t nreads,
     return 0;
 }
 
+static int run_isolated(const char *dev_path, uint32_t nreads,
+                        uint32_t timeout_ms) {
+    printf("demo_client: path=isolated dev=%s reads=%u timeout_ms=%u\n",
+           dev_path, nreads, timeout_ms);
+    fflush(stdout);
+
+    pid_t worker_pid = fork();
+    if (worker_pid < 0) {
+        perror("demo_client[isolated]: fork");
+        return 1;
+    }
+
+    if (worker_pid == 0) {
+        /* Detach worker stdout/stdin so it never holds the capture file or pipe. */
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            (void)dup2(dn, STDIN_FILENO);
+            (void)dup2(dn, STDOUT_FILENO);
+            if (dn > STDERR_FILENO) {
+                close(dn);
+            }
+        } else {
+            close(STDOUT_FILENO);
+        }
+
+        int fd = open(dev_path, O_RDONLY);
+        if (fd < 0) {
+            _exit(1);
+        }
+        for (uint32_t i = 0U; i < nreads; i++) {
+            sensor_sample_t s;
+            ssize_t nr = read(fd, &s, sizeof(s));
+            if (nr != (ssize_t)sizeof(s)) {
+                close(fd);
+                _exit(1);
+            }
+        }
+        close(fd);
+        _exit(0);
+    }
+
+    uint32_t waited_ms = 0U;
+    for (;;) {
+        int st = 0;
+        pid_t w = waitpid(worker_pid, &st, WNOHANG);
+        if (w == worker_pid) {
+            if (WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+                printf("demo_client: path=isolated completed=%u/%u status=PASS\n",
+                       nreads, nreads);
+                return 0;
+            }
+            fprintf(stderr, "demo_client[isolated]: worker failed\n");
+            return 1;
+        }
+        if (w < 0 && errno != EINTR) {
+            perror("demo_client[isolated]: waitpid");
+            return 1;
+        }
+        if (waited_ms >= timeout_ms) {
+            printf("demo_client[isolated]: safety=SAFE_STATE\n");
+            fflush(stdout);
+            return 0;
+        }
+        uint32_t step = (timeout_ms - waited_ms < 10U)
+                            ? (timeout_ms - waited_ms)
+                            : 10U;
+        bounded_wait_ms(step);
+        waited_ms += step;
+    }
+}
+
 int main(int argc, char **argv) {
     (void)setvbuf(stdout, NULL, _IOLBF, 0);
 
@@ -459,40 +532,47 @@ int main(int argc, char **argv) {
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--naive") == 0) {
-            if (mode == DEMO_MODE_ROBUST || mode == DEMO_MODE_GUARDED) {
+            if (mode != DEMO_MODE_UNSET && mode != DEMO_MODE_NAIVE) {
                 print_usage(argv[0]);
                 return 2;
             }
             mode = DEMO_MODE_NAIVE;
         } else if (strcmp(argv[i], "--robust") == 0) {
-            if (mode == DEMO_MODE_NAIVE || mode == DEMO_MODE_GUARDED) {
+            if (mode == DEMO_MODE_NAIVE || mode == DEMO_MODE_GUARDED ||
+                mode == DEMO_MODE_ISOLATED) {
                 print_usage(argv[0]);
                 return 2;
             }
             mode = DEMO_MODE_ROBUST;
+        } else if (strcmp(argv[i], "--isolated") == 0) {
+            if (mode != DEMO_MODE_UNSET && mode != DEMO_MODE_ISOLATED) {
+                print_usage(argv[0]);
+                return 2;
+            }
+            mode = DEMO_MODE_ISOLATED;
         } else if (strcmp(argv[i], "--guard-timeout") == 0) {
-            if (mode == DEMO_MODE_NAIVE || mode == DEMO_MODE_ROBUST) {
+            if (mode != DEMO_MODE_UNSET && mode != DEMO_MODE_GUARDED) {
                 print_usage(argv[0]);
                 return 2;
             }
             mode = DEMO_MODE_GUARDED;
             guards.timeout = true;
         } else if (strcmp(argv[i], "--guard-retry") == 0) {
-            if (mode == DEMO_MODE_NAIVE || mode == DEMO_MODE_ROBUST) {
+            if (mode != DEMO_MODE_UNSET && mode != DEMO_MODE_GUARDED) {
                 print_usage(argv[0]);
                 return 2;
             }
             mode = DEMO_MODE_GUARDED;
             guards.retry = true;
         } else if (strcmp(argv[i], "--guard-validate") == 0) {
-            if (mode == DEMO_MODE_NAIVE || mode == DEMO_MODE_ROBUST) {
+            if (mode != DEMO_MODE_UNSET && mode != DEMO_MODE_GUARDED) {
                 print_usage(argv[0]);
                 return 2;
             }
             mode = DEMO_MODE_GUARDED;
             guards.validate = true;
         } else if (strcmp(argv[i], "--guard-reconnect") == 0) {
-            if (mode == DEMO_MODE_NAIVE || mode == DEMO_MODE_ROBUST) {
+            if (mode != DEMO_MODE_UNSET && mode != DEMO_MODE_GUARDED) {
                 print_usage(argv[0]);
                 return 2;
             }
@@ -531,6 +611,9 @@ int main(int argc, char **argv) {
     if (mode == DEMO_MODE_ROBUST) {
         return run_robust(dev_path, nreads, timeout_ms, max_retries,
                           reopen_delay_ms);
+    }
+    if (mode == DEMO_MODE_ISOLATED) {
+        return run_isolated(dev_path, nreads, timeout_ms);
     }
     if (mode == DEMO_MODE_GUARDED) {
         return run_guarded(dev_path, nreads, timeout_ms, max_retries,

@@ -76,6 +76,7 @@ typedef struct fault_rule {
     uint8_t              corrupt_mask;
     uint32_t             corrupt_len;
     uint32_t             recover_after_ms;
+    bool                 ignore_unblock;
     uint32_t             line_no;
 } fault_rule_t;
 
