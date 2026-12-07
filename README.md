@@ -222,7 +222,7 @@ make secpol        # compiles optional secpol/standin.pol -> build/qnx/standin_s
 
 ```bat
 call C:\qnx800\qnxsdp-env.bat
-if not exist standin-qnx git clone [https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git](https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git) standin-qnx
+if not exist standin-qnx git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
 cd /d standin-qnx
 make qnx
 make secpol
