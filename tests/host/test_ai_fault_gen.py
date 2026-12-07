@@ -2,6 +2,7 @@
 """Host tests for tools/ai_fault_gen.py against tests/data/sensor_session.bin."""
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -10,7 +11,9 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-HOST_BIN = REPO_ROOT / "build" / "host" / "standin_host"
+HOST_BIN = Path(
+    os.environ.get("STANDIN_HOST_BIN", str(REPO_ROOT / "build" / "host" / "standin_host"))
+)
 SYNTH_SCRIPT = REPO_ROOT / "tools" / "ai_fault_gen.py"
 SAMPLE_TRACE = REPO_ROOT / "tests" / "data" / "sensor_session.bin"
 

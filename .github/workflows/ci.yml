@@ -1,0 +1,87 @@
+name: Host CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  section8-and-lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install lint and static analysis tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cppcheck shellcheck
+      - name: Section 4.6(i) compliance check
+        run: make section8-check
+      - name: Shell script syntax and ShellCheck
+        run: |
+          sh -n tests/run_ci_suite.sh scripts/watch_deploy.sh
+          shellcheck -S error tests/run_ci_suite.sh scripts/watch_deploy.sh
+      - name: Cppcheck static analysis
+        run: |
+          cppcheck --error-exitcode=1 --enable=warning,portability --std=c11 \
+            -I include -I core core/ tools/standin_host.c
+      - name: Python bytecode & unit checks (no binaries required)
+        run: |
+          python3 -m py_compile tools/ai_fault_gen.py tests/host/test_ai_fault_gen.py
+
+  build-and-test:
+    needs: section8-and-lint
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang clang-tidy
+      - name: Configure and build with CMake (${{ matrix.compiler }})
+        env:
+          CC: ${{ matrix.compiler }}
+        run: |
+          cmake -B build/cmake -G Ninja \
+            -DSTANDIN_ENABLE_SANITIZERS=ON \
+            -DCMAKE_C_FLAGS="-Wpedantic"
+          cmake --build build/cmake
+          ./build/cmake/standin_host --version
+      - name: Run CTest (${{ matrix.compiler }})
+        run: ctest --test-dir build/cmake --output-on-failure
+      - name: Test CMake install
+        run: |
+          cmake --install build/cmake --prefix build/stage
+          test -x build/stage/bin/standin_host
+      - name: Run clang-tidy (clang job)
+        if: matrix.compiler == 'clang'
+        run: |
+          clang-tidy -p build/cmake core/*.c tools/standin_host.c
+      - name: Run Makefile test-host (gcc job)
+        if: matrix.compiler == 'gcc'
+        run: |
+          make test-host
+
+  libfuzzer-smoke:
+    needs: section8-and-lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang ninja-build
+      - name: Build and run libFuzzer smoke tests
+        run: |
+          mkdir -p build/fuzz
+          for src in tests/fuzz/fuzz_fault_cfg.c tests/fuzz/fuzz_trace.c tests/fuzz/fuzz_report_stats.c; do
+            name=$(basename "${src}" .c)
+            clang -std=c11 -Wall -Wextra -Werror -O1 -g \
+              -fsanitize=fuzzer,address,undefined -Iinclude -Icore \
+              "${src}" core/*.c -o "build/fuzz/${name}"
+            "build/fuzz/${name}" -max_total_time=10
+          done
