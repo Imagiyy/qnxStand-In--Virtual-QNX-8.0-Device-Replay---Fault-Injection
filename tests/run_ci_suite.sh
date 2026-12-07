@@ -608,8 +608,8 @@ run_junit_check() {
     "${STANDIN}" test --trace "${DEMO_TRACE}" \
         --faults "${FAULTS_DIR}/hang_read3.yaml" \
         --mount "${MOUNT_DEV}" \
-        --client "${DEMO_CLIENT} --naive ${MOUNT_DEV}" \
-        --timeout 6 \
+        --cmd "${DEMO_CLIENT} --naive ${MOUNT_DEV}" \
+        --timeout-s 6 \
         --report "${junit_html}" \
         --junit "${junit_xml}" > "${junit_log}" 2>&1
     jrc=$?
@@ -650,7 +650,7 @@ run_crc_parity_check() {
         record_case_result 0 "crc_v2_record_replay_parity" "record failed (rc=${rec_rc})"
         return 0
     fi
-    dump_out=$("${STANDIN}" dump "${crc_trace}" 2>&1)
+    dump_out=$("${STANDIN}" dump --trace "${crc_trace}" 2>&1)
     dump_rc=$?
     case "${dump_out}" in
         *"trace version=2 "*) is_v2=1 ;;
@@ -663,8 +663,8 @@ run_crc_parity_check() {
     "${STANDIN}" test --trace "${crc_trace}" \
         --faults "${FAULTS_DIR}/hang_read3.yaml" \
         --mount "${MOUNT_DEV}" \
-        --client "${DEMO_CLIENT} --robust ${MOUNT_DEV}" \
-        --timeout 6 \
+        --cmd "${DEMO_CLIENT} --robust ${MOUNT_DEV}" \
+        --timeout-s 6 \
         --report "${OUT_DIR}/crc_replay.html" > "${OUT_DIR}/crc_replay.log" 2>&1
     rep_rc=$?
     cleanup_procs
