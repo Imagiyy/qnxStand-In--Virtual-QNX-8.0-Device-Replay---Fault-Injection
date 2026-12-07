@@ -467,8 +467,10 @@ Replay flags: `--eof=wrap|zero|error`, `--match=relaxed|strict`, `--extra-opens=
 
 ### Verified targets
 
-- **`sensor_real`** (simulated sensor): proxy parity, record, replay, `standin test`, all five fault types (on `READ`), and `25/25` target CI checks in `tests/run_ci_suite.sh`.
-- **`devc-ser8250`** (stock QNX serial driver, spare unit on `/dev/ser2` or `/dev/ser3`): proxy forwarding, and record then replay of `stty` and a `write`, with identical `stty` output and no mismatches (`devc_ser8250_stty_echo_replay`). No `read()` and no fault injection were run on serial.
+- **`sensor_real`** (simulated sensor): proxy parity, record, replay, `standin test` (including output contracts and `--isolated` process isolation), all five fault types on `READ` (including `ignore_unblock: true` on `hang`), and `DEVCTL` `errno`.
+- **`devc-ser8250`** (stock QNX serial driver, spare unit on `/dev/ser2` or `/dev/ser3`):
+  - Verified operations: `OPEN`, `DEVCTL` (`tcgetattr`/`tcsetattr`/`stty`), `WRITE`, and `CLOSE` — live record, replay with the real driver removed, and fault injection (`DEVCTL` `errno`, `WRITE` cooperative `hang`, and `WRITE` `vanish` + `recover_after_ms`) with `--serial --naive` failing and `--serial --robust` (at-least-once write retry policy) passing.
+  - `READ` on `devc-ser8250` is **not** claimed: `DCMD_CHR_SERCTL` (`_SERCTL_LOOP_CHG | _SERCTL_LOOP`) returns `0` from the driver, but QEMU's 16550A emulation does not loop transmitted bytes back to RX (`read()` timed out with `EINTR`).
 
 ### QNX API map
 
@@ -493,7 +495,9 @@ Design rule: I/O handlers never block. `delay` and `hang` park the request and r
 **Known limitations**
 
 - Faults on `OPEN`: only `errno` is applied (no target test). `delay`, `hang`, `corrupt`, `vanish` are not applied on `OPEN`.
-- `DEVCTL`: `errno` is target-verified; `hang`, `vanish`, `corrupt`, `delay` are implemented but target-verified on `READ` only. `WRITE`: `errno`, `hang`, `vanish`, `delay` implemented, target-verified on `READ` only; `corrupt` is not implemented on `WRITE`.
+- `DEVCTL`: `errno` is target-verified (on `sensor_real` and `devc-ser8250`); `hang`, `vanish`, `corrupt`, `delay` are implemented but not target-verified on `DEVCTL`.
+- `WRITE`: `errno`, `hang` (including `ignore_unblock` support), `vanish`, and `delay` are implemented; `hang` and `vanish` are target-verified on `devc-ser8250` (`errno` and `delay` on `WRITE` are not target-verified). `corrupt` is not implemented on `WRITE`.
+- `READ`: all five fault classes (plus `ignore_unblock: true` on `hang`) are target-verified on `sensor_real`; `READ` is not claimed on `devc-ser8250` under QEMU.
 - No interrupt simulation; replay works at the Resource Manager message layer.
 - Transfers are capped at 64 KiB; non-default `xtype` reads/writes return `ENOSYS`.
 - `standin replay` is single-threaded; `standin record` uses a thread pool.

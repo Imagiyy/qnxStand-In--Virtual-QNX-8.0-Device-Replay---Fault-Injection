@@ -17,6 +17,7 @@
 #include <string.h>
 #include <sys/neutrino.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -39,7 +40,7 @@ typedef struct demo_guards {
 
 static void print_usage(const char *prog) {
     fprintf(stderr,
-            "Usage: %s [--naive | --robust | --isolated | [--guard-timeout] [--guard-retry] "
+            "Usage: %s [--serial] [--naive | --robust | --isolated | [--guard-timeout] [--guard-retry] "
             "[--guard-validate] [--guard-reconnect]] [--reads N] [--timeout-ms N] "
             "[--max-retries N] [--reopen-delay-ms N] [dev_path]\n",
             prog);
@@ -78,7 +79,7 @@ static void bounded_wait_ms(uint32_t wait_ms) {
     (void)nanosleep(&req, NULL);
 }
 
-static int reopen_device(const char *dev_path, uint32_t delay_ms,
+static int reopen_device(const char *dev_path, int oflag, uint32_t delay_ms,
                          uint32_t max_attempts, uint64_t timeout_ns,
                          bool use_send_reply_timeout, const char *tag) {
     for (uint32_t attempt = 1U; attempt <= max_attempts; attempt++) {
@@ -90,7 +91,7 @@ static int reopen_device(const char *dev_path, uint32_t delay_ms,
                                &ev, &timeout_ns, NULL);
         }
         errno = 0;
-        int fd = open(dev_path, O_RDONLY);
+        int fd = open(dev_path, oflag);
         int err = errno;
         if (use_send_reply_timeout && timeout_ns > 0ULL) {
             (void)TimerTimeout(CLOCK_MONOTONIC, 0U, NULL, NULL, NULL);
@@ -246,7 +247,7 @@ static int run_robust(const char *dev_path, uint32_t nreads,
                         "errno=%d (%s); reopening %s\n",
                         i, err, strerror(err), dev_path);
                 close(fd);
-                fd = reopen_device(dev_path, reopen_delay_ms,
+                fd = reopen_device(dev_path, O_RDONLY, reopen_delay_ms,
                                    max_reopen_attempts, 0ULL, false, "robust");
                 if (fd < 0) {
                     return 1;
@@ -315,8 +316,9 @@ static int run_guarded(const char *dev_path, uint32_t nreads,
     }
     if (fd < 0) {
         if (g->reconnect && (open_err == ENODEV || open_err == EBADF || open_err == ENOENT)) {
-            fd = reopen_device(dev_path, reopen_delay_ms, max_reopen_attempts,
-                               timeout_ns, g->timeout, "guarded");
+            fd = reopen_device(dev_path, O_RDONLY, reopen_delay_ms,
+                               max_reopen_attempts, timeout_ns, g->timeout,
+                               "guarded");
         }
         if (fd < 0) {
             fprintf(stderr, "demo_client[guarded]: open(%s) failed errno=%d (%s)\n",
@@ -423,7 +425,7 @@ static int run_guarded(const char *dev_path, uint32_t nreads,
                         "errno=%d (%s); reopening %s\n",
                         i, err, strerror(err), dev_path);
                 close(fd);
-                fd = reopen_device(dev_path, reopen_delay_ms,
+                fd = reopen_device(dev_path, O_RDONLY, reopen_delay_ms,
                                    max_reopen_attempts, timeout_ns,
                                    g->timeout, "guarded");
                 if (fd < 0) {
@@ -519,11 +521,251 @@ static int run_isolated(const char *dev_path, uint32_t nreads,
     }
 }
 
+static int run_serial_naive(const char *dev_path) {
+    printf("demo_client[serial]: path=naive dev=%s\n", dev_path);
+    int fd = open(dev_path, O_RDWR | O_NOCTTY);
+    if (fd < 0) {
+        fprintf(stderr, "demo_client[serial:naive]: open(%s) failed errno=%d (%s)\n",
+                dev_path, errno, strerror(errno));
+        return 1;
+    }
+
+    struct termios tio;
+    if (tcgetattr(fd, &tio) != 0) {
+        fprintf(stderr, "demo_client[serial:naive]: tcgetattr failed errno=%d (%s)\n",
+                errno, strerror(errno));
+        close(fd);
+        return 1;
+    }
+    cfmakeraw(&tio);
+    if (tcsetattr(fd, TCSANOW, &tio) != 0) {
+        fprintf(stderr, "demo_client[serial:naive]: tcsetattr failed errno=%d (%s)\n",
+                errno, strerror(errno));
+        close(fd);
+        return 1;
+    }
+
+    const char *payload = "STANDIN_SERIAL_OK\n";
+    size_t plen = strlen(payload);
+    ssize_t nw = write(fd, payload, plen);
+    if (nw != (ssize_t)plen) {
+        fprintf(stderr, "demo_client[serial:naive]: write failed nw=%zd errno=%d (%s)\n",
+                nw, errno, strerror(errno));
+        close(fd);
+        return 1;
+    }
+
+    close(fd);
+    printf("demo_client[serial]: path=naive status=PASS\n");
+    return 0;
+}
+
+static int serial_configure_robust(int *fd_io, const char *dev_path,
+                                   uint64_t timeout_ns, uint32_t max_retries,
+                                   uint32_t reopen_delay_ms,
+                                   uint32_t *total_retries,
+                                   uint32_t *total_reopens) {
+    struct termios tio;
+    uint32_t retries = 0U;
+    for (;;) {
+        if (timeout_ns > 0ULL) {
+            struct sigevent ev;
+            SIGEV_UNBLOCK_INIT(&ev);
+            (void)TimerTimeout(CLOCK_MONOTONIC,
+                               _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                               &ev, &timeout_ns, NULL);
+        }
+        errno = 0;
+        int rc = tcgetattr(*fd_io, &tio);
+        int err = errno;
+        if (timeout_ns > 0ULL) {
+            (void)TimerTimeout(CLOCK_MONOTONIC, 0U, NULL, NULL, NULL);
+        }
+        if (rc == 0) {
+            break;
+        }
+        if ((err == EIO || err == EINTR || err == EAGAIN || err == ETIMEDOUT) &&
+            retries < max_retries) {
+            retries++;
+            (*total_retries)++;
+            continue;
+        }
+        if ((err == ENODEV || err == EBADF || err == ENOENT) &&
+            retries < max_retries) {
+            retries++;
+            (*total_retries)++;
+            close(*fd_io);
+            *fd_io = reopen_device(dev_path, O_RDWR | O_NOCTTY, reopen_delay_ms,
+                                   20U, timeout_ns, timeout_ns > 0ULL,
+                                   "serial:robust");
+            if (*fd_io < 0) {
+                return -1;
+            }
+            (*total_reopens)++;
+            continue;
+        }
+        fprintf(stderr, "demo_client[serial:robust]: tcgetattr fatal errno=%d (%s)\n",
+                err, strerror(err));
+        return -1;
+    }
+
+    cfmakeraw(&tio);
+    retries = 0U;
+    for (;;) {
+        if (timeout_ns > 0ULL) {
+            struct sigevent ev;
+            SIGEV_UNBLOCK_INIT(&ev);
+            (void)TimerTimeout(CLOCK_MONOTONIC,
+                               _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                               &ev, &timeout_ns, NULL);
+        }
+        errno = 0;
+        int rc = tcsetattr(*fd_io, TCSANOW, &tio);
+        int err = errno;
+        if (timeout_ns > 0ULL) {
+            (void)TimerTimeout(CLOCK_MONOTONIC, 0U, NULL, NULL, NULL);
+        }
+        if (rc == 0) {
+            break;
+        }
+        if ((err == EIO || err == EINTR || err == EAGAIN || err == ETIMEDOUT) &&
+            retries < max_retries) {
+            retries++;
+            (*total_retries)++;
+            continue;
+        }
+        if ((err == ENODEV || err == EBADF || err == ENOENT) &&
+            retries < max_retries) {
+            retries++;
+            (*total_retries)++;
+            close(*fd_io);
+            *fd_io = reopen_device(dev_path, O_RDWR | O_NOCTTY, reopen_delay_ms,
+                                   20U, timeout_ns, timeout_ns > 0ULL,
+                                   "serial:robust");
+            if (*fd_io < 0) {
+                return -1;
+            }
+            (*total_reopens)++;
+            continue;
+        }
+        fprintf(stderr, "demo_client[serial:robust]: tcsetattr fatal errno=%d (%s)\n",
+                err, strerror(err));
+        return -1;
+    }
+    return 0;
+}
+
+static int run_serial_robust(const char *dev_path, uint32_t timeout_ms,
+                             uint32_t max_retries, uint32_t reopen_delay_ms) {
+    printf("demo_client[serial]: path=robust dev=%s write_retry_policy=at-least-once\n",
+           dev_path);
+    const uint64_t timeout_ns = (uint64_t)timeout_ms * 1000000ULL;
+
+    if (timeout_ns > 0ULL) {
+        struct sigevent ev;
+        SIGEV_UNBLOCK_INIT(&ev);
+        (void)TimerTimeout(CLOCK_MONOTONIC,
+                           _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                           &ev, &timeout_ns, NULL);
+    }
+    int fd = open(dev_path, O_RDWR | O_NOCTTY);
+    int open_err = errno;
+    if (timeout_ns > 0ULL) {
+        (void)TimerTimeout(CLOCK_MONOTONIC, 0U, NULL, NULL, NULL);
+    }
+    if (fd < 0) {
+        fprintf(stderr, "demo_client[serial:robust]: open(%s) failed errno=%d (%s)\n",
+                dev_path, open_err, strerror(open_err));
+        return 1;
+    }
+
+    uint32_t total_retries = 0U;
+    uint32_t total_reopens = 0U;
+    if (serial_configure_robust(&fd, dev_path, timeout_ns, max_retries,
+                                reopen_delay_ms, &total_retries,
+                                &total_reopens) != 0) {
+        if (fd >= 0) {
+            close(fd);
+        }
+        return 1;
+    }
+
+    const char *payload = "STANDIN_SERIAL_OK\n";
+    size_t plen = strlen(payload);
+    uint32_t wr_retries = 0U;
+    for (;;) {
+        if (timeout_ns > 0ULL) {
+            struct sigevent ev;
+            SIGEV_UNBLOCK_INIT(&ev);
+            (void)TimerTimeout(CLOCK_MONOTONIC,
+                               _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                               &ev, &timeout_ns, NULL);
+        }
+        errno = 0;
+        ssize_t nw = write(fd, payload, plen);
+        int err = errno;
+        if (timeout_ns > 0ULL) {
+            (void)TimerTimeout(CLOCK_MONOTONIC, 0U, NULL, NULL, NULL);
+        }
+        if (nw == (ssize_t)plen) {
+            break;
+        }
+        if (nw >= 0) {
+            fprintf(stderr, "demo_client[serial:robust]: short write %zd/%zu\n",
+                    nw, plen);
+            close(fd);
+            return 1;
+        }
+        if ((err == EIO || err == EINTR || err == EAGAIN || err == ETIMEDOUT) &&
+            wr_retries < max_retries) {
+            wr_retries++;
+            total_retries++;
+            fprintf(stderr,
+                    "demo_client[serial:robust]: write retry %u/%u (at-least-once) "
+                    "errno=%d (%s)\n",
+                    wr_retries, max_retries, err, strerror(err));
+            continue;
+        }
+        if ((err == ENODEV || err == EBADF || err == ENOENT) &&
+            wr_retries < max_retries) {
+            wr_retries++;
+            total_retries++;
+            close(fd);
+            fd = reopen_device(dev_path, O_RDWR | O_NOCTTY, reopen_delay_ms,
+                               20U, timeout_ns, timeout_ns > 0ULL,
+                               "serial:robust");
+            if (fd < 0) {
+                return 1;
+            }
+            total_reopens++;
+            if (serial_configure_robust(&fd, dev_path, timeout_ns, max_retries,
+                                        reopen_delay_ms, &total_retries,
+                                        &total_reopens) != 0) {
+                if (fd >= 0) {
+                    close(fd);
+                }
+                return 1;
+            }
+            continue;
+        }
+        fprintf(stderr, "demo_client[serial:robust]: write fatal errno=%d (%s)\n",
+                err, strerror(err));
+        close(fd);
+        return 1;
+    }
+
+    close(fd);
+    printf("demo_client[serial]: path=robust retries=%u reopens=%u status=PASS\n",
+           total_retries, total_reopens);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     (void)setvbuf(stdout, NULL, _IOLBF, 0);
 
     demo_mode_t mode = DEMO_MODE_UNSET;
     demo_guards_t guards = {false, false, false, false};
+    bool serial_mode = false;
     const char *dev_path = SENSOR_PROXY_PATH;
     uint32_t nreads = 6U;
     uint32_t timeout_ms = 200U;
@@ -550,6 +792,8 @@ int main(int argc, char **argv) {
                 return 2;
             }
             mode = DEMO_MODE_ISOLATED;
+        } else if (strcmp(argv[i], "--serial") == 0) {
+            serial_mode = true;
         } else if (strcmp(argv[i], "--guard-timeout") == 0) {
             if (mode != DEMO_MODE_UNSET && mode != DEMO_MODE_GUARDED) {
                 print_usage(argv[0]);
@@ -606,6 +850,18 @@ int main(int argc, char **argv) {
 
     if (mode == DEMO_MODE_UNSET) {
         mode = DEMO_MODE_NAIVE;
+    }
+
+    if (serial_mode) {
+        if (mode == DEMO_MODE_ROBUST) {
+            return run_serial_robust(dev_path, timeout_ms, max_retries,
+                                     reopen_delay_ms);
+        }
+        if (mode == DEMO_MODE_NAIVE) {
+            return run_serial_naive(dev_path);
+        }
+        print_usage(argv[0]);
+        return 2;
     }
 
     if (mode == DEMO_MODE_ROBUST) {

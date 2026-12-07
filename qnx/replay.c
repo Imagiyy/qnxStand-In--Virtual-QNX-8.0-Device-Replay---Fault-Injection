@@ -496,8 +496,8 @@ static int replay_io_write(resmgr_context_t *ctp, io_write_t *msg,
         }
         if (fdec.triggered && fdec.action == FAULT_ACT_HANG &&
             g_pending_q != NULL) {
-            if (pending_park_hang(g_pending_q, (int)ctp->rcvid, TRACE_OP_WRITE,
-                                  ocb) == 0) {
+            if (pending_park_hang_ex(g_pending_q, (int)ctp->rcvid, TRACE_OP_WRITE,
+                                     ocb, fdec.ignore_unblock) == 0) {
                 record_event(sid, TRACE_OP_WRITE, (uint32_t)nbytes, 0, 0,
                              true, &fdec, "parked_hang");
                 return _RESMGR_NOREPLY;

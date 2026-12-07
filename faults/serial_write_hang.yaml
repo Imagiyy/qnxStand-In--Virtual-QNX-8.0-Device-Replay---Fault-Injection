@@ -1,0 +1,9 @@
+scenario: "serial_write_hang_coop"
+seed: 1
+expect:
+  client_exit: 0
+  max_mismatches: 0
+  require_unblock: true
+rules:
+  - match: { op: WRITE, occurrence: 1 }
+    action: hang

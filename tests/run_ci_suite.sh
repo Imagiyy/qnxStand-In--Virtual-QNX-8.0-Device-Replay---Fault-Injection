@@ -444,6 +444,59 @@ run_ser2_record_replay_case() {
     fi
 
     record_case_result 1 "${label}" "${ser_target} stty diff=0, write ok, mismatches=0"
+
+    # 7c. Record live serial client session, slay devc-ser8250, and fault-test replay
+    SER_CLIENT_TRACE="${OUT_DIR}/ser_client_trace.bin"
+    rm -f "${SER_CLIENT_TRACE}"
+    if [ "${had_ser3}" -eq 0 ] && [ "${had_ser2}" -eq 0 ]; then
+        devc-ser8250 -u2 2f8,3 >/dev/null 2>&1 &
+        sleep 1
+    fi
+    "${STANDIN}" record --target "${ser_target}" --mount "${SER_MOUNT}" --out "${SER_CLIENT_TRACE}" > "${OUT_DIR}/ser_client_rec.log" 2>&1 &
+    sleep 1
+    "${DEMO_CLIENT}" --serial --naive "${SER_MOUNT}" > "${OUT_DIR}/ser_client_rec_cli.log" 2>&1
+    ser_cli_rec_rc=$?
+    slay standin >/dev/null 2>&1 || true
+    sleep 1
+    cleanup_procs
+    slay -f devc-ser8250 >/dev/null 2>&1 || true
+    sleep 1
+
+    if [ "${ser_cli_rec_rc}" -ne 0 ] || [ ! -s "${SER_CLIENT_TRACE}" ] || [ -e "${ser_target}" ]; then
+        record_case_result 0 "devc_ser8250_fault_record" "record failed (rc=${ser_cli_rec_rc}) or ${ser_target} still present"
+        return 0
+    fi
+    record_case_result 1 "devc_ser8250_fault_record" "recorded ${ser_target}, real path removed"
+
+    run_test_case "serial_devctl_errno_naive_fail" 1 \
+        "${SER_CLIENT_TRACE}" "${FAULTS_DIR}/serial_devctl_errno.yaml" \
+        "${DEMO_CLIENT} --serial --naive ${MOUNT_DEV}" 5 "07c_ser_devctl_naive" "--eof=error"
+
+    run_test_case "serial_devctl_errno_robust_pass" 0 \
+        "${SER_CLIENT_TRACE}" "${FAULTS_DIR}/serial_devctl_errno.yaml" \
+        "${DEMO_CLIENT} --serial --robust ${MOUNT_DEV}" 5 "07d_ser_devctl_robust" "--eof=error"
+
+    run_test_case "serial_write_hang_naive_fail" 1 \
+        "${SER_CLIENT_TRACE}" "${FAULTS_DIR}/serial_write_hang.yaml" \
+        "${DEMO_CLIENT} --serial --naive ${MOUNT_DEV}" 2 "07e_ser_hang_naive" "--eof=error"
+
+    run_test_case "serial_write_hang_robust_pass" 0 \
+        "${SER_CLIENT_TRACE}" "${FAULTS_DIR}/serial_write_hang.yaml" \
+        "${DEMO_CLIENT} --serial --robust ${MOUNT_DEV}" 5 "07f_ser_hang_robust" "--eof=error"
+
+    run_test_case "serial_vanish_naive_fail" 1 \
+        "${SER_CLIENT_TRACE}" "${FAULTS_DIR}/serial_vanish.yaml" \
+        "${DEMO_CLIENT} --serial --naive ${MOUNT_DEV}" 5 "07g_ser_vanish_naive" "--eof=error"
+
+    run_test_case "serial_vanish_robust_pass" 0 \
+        "${SER_CLIENT_TRACE}" "${FAULTS_DIR}/serial_vanish.yaml" \
+        "${DEMO_CLIENT} --serial --robust ${MOUNT_DEV}" 6 "07h_ser_vanish_robust" "--eof=error"
+
+    # Restore original devc-ser8250 state if it was running before this test
+    if [ "${had_ser2}" -eq 1 ] || [ "${had_ser3}" -eq 1 ]; then
+        devc-ser8250 -u2 2f8,3 >/dev/null 2>&1 &
+        sleep 1
+    fi
 }
 
 run_ser2_record_replay_case

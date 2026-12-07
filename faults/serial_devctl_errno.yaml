@@ -1,0 +1,10 @@
+scenario: "serial_devctl_errno_eio"
+seed: 1
+expect:
+  client_exit: 0
+  max_mismatches: 0
+  require_unblock: false
+rules:
+  - match: { op: DEVCTL, occurrence: 2 }
+    action: errno
+    value: EIO
