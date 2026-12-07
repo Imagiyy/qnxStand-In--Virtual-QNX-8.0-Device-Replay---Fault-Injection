@@ -88,21 +88,27 @@ QNX noname 8.0.0 <build-timestamp> x86pc x86_64
 - `No route to host` or `Connection timed out`: re-check `ifconfig` on Terminal 1 and `ip link` on Terminal 2; for IPv4 run `sudo ip route replace <ip>/32 dev <bridge>`, or for IPv6 link-local use `%<bridge>` with no route.
 - `Permission denied (publickey)`: rebuild the VM image with `--ssh-ident="$HOME/.ssh/id_ed25519.pub"` above.
 - `REMOTE HOST IDENTIFICATION HAS CHANGED!` / `host key changed`: after rebuilding a VM image, run `ssh-keygen -R "<address>"`.
+- `bash: syntax error near unexpected token '('` after `git clone`: the URL was pasted as a markdown link; retype it as plain text (keep only the `https://` address, no `[ ]` or `( )`).
 
 ---
 
-## Step 1: Build (`make test-host`, `make qnx`) and Deploy to Target (`make deploy`)
+## Step 1: Clone, Build (`make test-host`, `make qnx`), and Deploy to Target (`make deploy`)
 
-From the repository root in Terminal 2 (`bash`), run the host tests (`make test-host`), cross-compile all QNX x86_64 binaries (`qcc -Vgcc_ntox86_64 -Wall -Wextra -Werror -O2`), and deploy binaries, `tests/data/sensor_session.bin`, `tests/run_ci_suite.sh`, and `faults/*.yaml` to `/tmp/` on QEMU via `make deploy` (handles both IPv4 and IPv6 `QNX_IP` values):
+Clone the repository (if you do not already have it), confirm you are inside `standin-qnx` (`pwd && ls`), run the host tests (`make test-host`), cross-compile all QNX x86_64 binaries (`qcc -Vgcc_ntox86_64 -Wall -Wextra -Werror -O2`), and deploy binaries, `tests/data/sensor_session.bin`, `tests/run_ci_suite.sh`, and `faults/*.yaml` to `/tmp/` on QEMU via `make deploy` (handles both IPv4 and IPv6 `QNX_IP` values):
 
 **Command:**
 
 ```sh
+git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
+cd standin-qnx
+pwd && ls
 . ~/qnx800/qnxsdp-env.sh
 make test-host
 make qnx
 make deploy QNX_IP="${TARGET_HOST}"
 ```
+
+Copy the URL as plain text. If your paste shows `[ ]` or `( )`, delete them and keep only the `https://` address. Run `pwd` and `ls` to confirm you are in `standin-qnx` before running `make`.
 
 **Expected output:**
 

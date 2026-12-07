@@ -209,8 +209,9 @@ Accept the host key prompt (`yes`) on first connect. If it prints `QNX noname 8.
 **Linux (`[HOST]`, Terminal 2 in `bash`):**
 
 ```sh
-git clone [https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git](https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git) standin-qnx
+git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
 cd standin-qnx
+pwd && ls
 . ~/qnx800/qnxsdp-env.sh
 make host          # builds host-portable core/ objects + build/host/standin_host
 make test-host     # Section 4.6(i) token check + ASan/UBSan C tests + Python tests
@@ -218,15 +219,20 @@ make qnx           # cross-compiles build/qnx/{standin,sensor_real,standin_proxy
 make secpol        # compiles optional secpol/standin.pol -> build/qnx/standin_secpol.bin
 ```
 
+Copy the URL as plain text. If your paste shows `[ ]` or `( )`, delete them and keep only the `https://` address. Run `pwd` and `ls` to confirm you are in `standin-qnx` before running `make`.
+
 **Windows (`[HOST]`, Terminal 2 in `cmd.exe`):**
 
 ```bat
 call C:\qnx800\qnxsdp-env.bat
 if not exist standin-qnx git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
 cd /d standin-qnx
+cd && dir
 make qnx
 make secpol
 ```
+
+*(If pasting the clone command shows `[ ]` or `( )`, delete them and keep only the plain `https://` URL; run `cd` and `dir` to confirm you are in `standin-qnx` before running `make`.)*
 
 This cross-compiles `build/qnx/{standin,sensor_real,standin_proxy,test_client,demo_client}` and compiles the optional `build/qnx/standin_secpol.bin`. *(To run `make host`, `make test-host`, and generate `synth_faults/*.yaml` via `standin_host`, open a WSL2 Ubuntu shell in the same repo directory.)*
 
@@ -488,6 +494,7 @@ backend driver path during `standin record` was **not** verified.
 | Symptom | Fix |
 |---|---|
 | `This script can be sourced only from bash` (Linux) | Type `bash` + Enter first on your `[HOST]` terminal, then `cd` into `standin-qnx` and source `qnxsdp-env.sh` |
+| `bash: syntax error near unexpected token '('` after `git clone` | The URL was pasted as a markdown link; retype it as plain text (only the `https://` address, no `[ ]` or `( )`) |
 | `qcc` or `mkqnximage` not recognized on Windows | Use `cmd.exe` (not PowerShell) and run `call C:\qnx800\qnxsdp-env.bat` in that window first |
 | `--ssh-ident refers to non-existent file: C:Users...` (Windows) | Pass forward slashes in `--ssh-ident` (`set "SSH_PUB=%USERPROFILE:\=/%/.ssh/id_ed25519.pub"`), as shown in Step 2a |
 | `Parameter 'qom-type' does not accept value 'rng-random'` or `Networking not supported` (Windows) | Do not use `mkqnximage --run` on Windows; launch `qemu-system-x86_64.exe` directly with `-object rng-builtin` and `-netdev user` (Step 2b) |
