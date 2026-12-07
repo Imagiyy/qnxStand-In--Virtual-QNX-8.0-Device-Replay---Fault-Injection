@@ -13,7 +13,7 @@ disappearing) and check whether your application survives.
 
 **Tested on:**
 - **Linux host:** Fedora 44 (`x86_64`), QNX SDP 8.0, QEMU `x86_64` VM (full suite: host tests + QNX target CI)
-- **Windows host:** Windows 10/11 (`x86_64`), QNX SDP 8.0 (`cmd.exe`) — `make qnx` and `make secpol` cross-compilation verified; host ASan/UBSan tests (`make host`, `make test-host`) require Linux or WSL2
+- **Windows host:** Windows 10/11 (`x86_64`), QNX SDP 8.0 (`cmd.exe`), QEMU `x86_64` VM — `make qnx`, `make secpol`, local QEMU target boot/SSH, and full target CI (`50/50`) verified; host ASan/UBSan tests (`make host`, `make test-host`) and `standin_host` run via WSL2
 
 ---
 
@@ -50,12 +50,12 @@ qcc -V 2>&1 | head
 ### Windows 10/11 (`x86_64`)
 - `git`, OpenSSH Client (built into Windows 10/11), Python 3 (`python`), and QEMU for Windows (`winget install -e --id SoftwareFreedomConservancy.QEMU`)
 - **QNX SDP 8.0** installed at `C:\qnx800`
-- *(Optional)* **WSL2 (Ubuntu)** if you want to run the Linux host ASan/UBSan unit tests (`make host` and `make test-host`)
+- *(Optional)* **WSL2 (Ubuntu)** if you want to run the Linux host ASan/UBSan unit tests (`make host` and `make test-host`) and synthesize `synth_faults/*.yaml` via `standin_host`
 
 In Terminal 1 (`cmd.exe`), load the QNX environment and verify `qcc` **[HOST - Windows]**:
 
 ```bat
-C:\qnx800\qnxsdp-env.bat
+call C:\qnx800\qnxsdp-env.bat
 qcc -V
 ```
 
@@ -145,48 +145,54 @@ If it prints `QNX noname 8.0.0 ... x86pc x86_64` (accept the host key prompt wit
 
 ### 2a. One-time: build the VM image (skip if `C:\qnx_target\output\ifs.bin` already exists)
 
-Ensure you have an SSH public key (`%USERPROFILE%\.ssh\id_ed25519.pub`), add QEMU to `PATH`, and build the QNX 8.0 `x86_64` QEMU image. **[HOST]** (Terminal 1, `cmd.exe`):
+Ensure you have an SSH public key (`%USERPROFILE%\.ssh\id_ed25519.pub`), convert its path to forward slashes (required because `mkqnximage` runs in a POSIX shell and strips Windows backslashes), and build the QNX 8.0 `x86_64` QEMU image. **[HOST]** (Terminal 1, `cmd.exe`):
 
 ```bat
 if not exist "%USERPROFILE%\.ssh\id_ed25519.pub" ssh-keygen -q -t ed25519 -N "" -f "%USERPROFILE%\.ssh\id_ed25519"
-C:\qnx800\qnxsdp-env.bat
-set PATH=%PATH%;C:\Program Files\qemu
+call C:\qnx800\qnxsdp-env.bat
 mkdir C:\qnx_target && cd /d C:\qnx_target
-mkqnximage --type=qemu --arch=x86_64 --ssh-ident="%USERPROFILE%\.ssh\id_ed25519.pub" --build
+set "SSH_PUB=%USERPROFILE:\=/%/.ssh/id_ed25519.pub"
+mkqnximage --type=qemu --arch=x86_64 --ssh-ident="%SSH_PUB%" --build
 ```
 
 ### 2b. Boot the VM
 
-In Terminal 1 (`cmd.exe`), launch QEMU **[HOST]**:
+On Windows, launch QEMU directly instead of `mkqnximage --run` (`mkqnximage --run` disables networking on Windows and passes Linux-only `/dev/urandom` RNG flags). In Terminal 1 (`cmd.exe`), start the VM with `rng-builtin`, `virtio-net-pci`, and loopback-only SSH forwarding (`127.0.0.1:2222` → guest port `22`) **[HOST]**:
 
 ```bat
-C:\qnx800\qnxsdp-env.bat
-set PATH=%PATH%;C:\Program Files\qemu
 cd /d C:\qnx_target
-mkqnximage --run
+"C:\Program Files\qemu\qemu-system-x86_64.exe" -smp 2 -cpu max -m 1G -drive file=output/disk-qemu.vmdk,if=ide,id=drv0 -kernel output/ifs.bin -nographic -serial mon:stdio -object rng-builtin,id=rng0 -device virtio-rng-pci,rng=rng0 -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=net0
 ```
 
-- On Windows, QEMU uses user-mode networking (no `br0` bridge or administrator prompt required).
-- **Leave Terminal 1 open** until you finish testing (`mkqnximage --stop` from Terminal 2 shuts it down cleanly).
+- Binding to `127.0.0.1:2222` keeps the VM local-only (no administrator prompt, bridge, or Windows Firewall rule required).
+- Wait until you see `Startup complete`, then press **Enter** once to verify the `#` prompt (`ifconfig` should show `vtnet0` with `inet 10.0.2.15`).
+- **Leave Terminal 1 open** until you finish testing. Press `Ctrl+A`, release both keys, then press `X` to shut QEMU down cleanly.
 
-### 2c. Find the forwarded SSH port and connect from Terminal 2
+### 2c. Configure SSH cipher and connect from Terminal 2
 
-Open a **second** `cmd.exe` window and query the local QEMU address **[HOST]** (Terminal 2, `cmd.exe`):
+Under Windows QEMU software emulation with `-cpu max`, QNX OpenSSL AES-GCM negotiation triggers `Corrupted MAC on input`. Pin `aes128-ctr` and `hmac-sha2-256` once in `%USERPROFILE%\.ssh\config` so plain `ssh` and `scp` work without extra flags. Open a **second** `cmd.exe` window **[HOST]** (Terminal 2):
 
 ```bat
-C:\qnx800\qnxsdp-env.bat
-cd /d C:\qnx_target
-mkqnximage --getip
+(
+echo.
+echo Host 127.0.0.1
+echo     User root
+echo     IdentityFile ~/.ssh/id_ed25519
+echo     Ciphers aes128-ctr
+echo     MACs hmac-sha2-256
+) >> "%USERPROFILE%\.ssh\config"
 ```
 
-`mkqnximage --getip` prints a loopback address and port (for example `127.0.0.1:2222`). Set `QNX_PORT` to that port number and verify SSH:
+*(Note: this `Host 127.0.0.1` block applies to all ports on `127.0.0.1`. Remove it later if you connect to other local services on `127.0.0.1`.)*
+
+Set `QNX_PORT` and verify SSH:
 
 ```bat
 set QNX_PORT=2222
 ssh -p %QNX_PORT% root@127.0.0.1 "uname -a"
 ```
 
-*(If `mkqnximage --getip` prints a custom IP instead of `127.0.0.1:port`, connect directly with `ssh root@<IP>`.)*
+Accept the host key prompt (`yes`) on first connect. If it prints `QNX noname 8.0.0 ... x86pc x86_64` with no password prompt, SSH is ready.
 
 </details>
 
@@ -211,14 +217,14 @@ make secpol        # compiles optional secpol/standin.pol -> build/qnx/standin_s
 **Windows (`[HOST]`, Terminal 2 in `cmd.exe`):**
 
 ```bat
-C:\qnx800\qnxsdp-env.bat
+call C:\qnx800\qnxsdp-env.bat
 git clone [https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git](https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git) standin-qnx
 cd /d standin-qnx
 make qnx           # cross-compiles build/qnx/{standin,sensor_real,standin_proxy,test_client,demo_client}
 make secpol        # compiles optional secpol/standin.pol -> build/qnx/standin_secpol.bin
 ```
 
-*(To run `make host` and `make test-host` on Windows, open a WSL2 Ubuntu shell in the same directory and run `make host && make test-host`.)*
+*(To run `make host`, `make test-host`, and generate `synth_faults/*.yaml` via `standin_host`, open a WSL2 Ubuntu shell in the same repo directory.)*
 
 ### 3b. Generate extra fault files and copy everything to the VM
 
@@ -235,14 +241,23 @@ scp -O /tmp/synth_faults/*.yaml "root@${SCP_HOST}:/tmp/synth_faults/"
 
 **Windows (`[HOST]`, Terminal 2 in `cmd.exe`):**
 
-```bat
-if not exist "%TEMP%\synth_faults" mkdir "%TEMP%\synth_faults"
-python tools/ai_fault_gen.py --trace tests/data/sensor_session.bin --out-dir "%TEMP%\synth_faults"
+First generate the synthesized fault YAMLs in WSL2 from the repo directory (requires Linux `build/host/standin_host`):
 
+```sh
+make host
+./build/host/standin_host dump --trace tests/data/sensor_session.bin --json > /tmp/session.jsonl
+python3 tools/ai_fault_gen.py --input /tmp/session.jsonl \
+  --trace tests/data/sensor_session.bin --out-dir ./build/synth_faults
+```
+
+Then deploy binaries, fault files, and the CI suite from Terminal 2 (`cmd.exe`):
+
+```bat
+set QNX_PORT=2222
 ssh -p %QNX_PORT% root@127.0.0.1 "mkdir -p /tmp/faults /tmp/synth_faults"
 scp -O -P %QNX_PORT% build/qnx/standin build/qnx/sensor_real build/qnx/standin_proxy build/qnx/test_client build/qnx/demo_client tests/data/sensor_session.bin tests/run_ci_suite.sh root@127.0.0.1:/tmp/
 scp -O -P %QNX_PORT% faults/*.yaml root@127.0.0.1:/tmp/faults/
-scp -O -P %QNX_PORT% "%TEMP%\synth_faults\*.yaml" root@127.0.0.1:/tmp/synth_faults/
+scp -O -P %QNX_PORT% build/synth_faults/*.yaml root@127.0.0.1:/tmp/synth_faults/
 ```
 
 ### 3c. Open a shell inside the VM
@@ -427,14 +442,14 @@ Take a cold snapshot in Terminal 2 (**[HOST]**, stopping the VM cleanly first �
 ```
 
 **Windows (`[HOST]`, `cmd.exe`):**
+First stop QEMU in Terminal 1 (`Ctrl+A`, then `X`), then copy the image directory in Terminal 2:
+
 ```bat
-C:\qnx800\qnxsdp-env.bat
 cd /d C:\qnx_target
-mkqnximage --stop
 xcopy /E /I output output_snapshot
 ```
 
-Restart the VM in Terminal 1 (`mkqnximage --run`), re-check your address/port in Terminal 2, then push `standin_secpol.bin` and `secpolpush`:
+Restart the VM in Terminal 1 (`mkqnximage --run` on Linux, or the QEMU command from Step 2b on Windows), re-check your address/port in Terminal 2, then push `standin_secpol.bin` and `secpolpush`:
 
 - **Linux (`[HOST]`):**
   ```sh
@@ -469,12 +484,16 @@ backend driver path during `standin record` was **not** verified.
 | Symptom | Fix |
 |---|---|
 | `This script can be sourced only from bash` (Linux) | Type `bash` + Enter first on your `[HOST]` terminal, then `cd` into `standin-qnx` and source `qnxsdp-env.sh` |
-| `qcc` or `mkqnximage` not recognized on Windows | Use `cmd.exe` (not PowerShell) and run `C:\qnx800\qnxsdp-env.bat` in that window first |
+| `qcc` or `mkqnximage` not recognized on Windows | Use `cmd.exe` (not PowerShell) and run `call C:\qnx800\qnxsdp-env.bat` in that window first |
+| `--ssh-ident refers to non-existent file: C:Users...` (Windows) | Pass forward slashes in `--ssh-ident` (`set "SSH_PUB=%USERPROFILE:\=/%/.ssh/id_ed25519.pub"`), as shown in Step 2a |
+| `Parameter 'qom-type' does not accept value 'rng-random'` or `Networking not supported` (Windows) | Do not use `mkqnximage --run` on Windows; launch `qemu-system-x86_64.exe` directly with `-object rng-builtin` and `-netdev user` (Step 2b) |
+| QEMU hangs at `Booting from ROM..` (Windows) | Use `-cpu max` instead of `-cpu qemu64` (Step 2b) |
+| `Corrupted MAC on input` on Windows `ssh`/`scp` | Add the `Host 127.0.0.1` block (`Ciphers aes128-ctr`, `MACs hmac-sha2-256`) to `%USERPROFILE%\.ssh\config` (Step 2c) — make sure Notepad did not save it as `config.txt` |
 | `python3` opens Microsoft Store on Windows | Use `python` instead of `python3` in `cmd.exe` |
 | `slay: command not found` or `/tmp/sensor_real: No such file` | You typed a `[QNX]` command on your laptop; `ssh` into the VM first |
 | `Usage: make deploy QNX_IP=<target-ip>` (Linux) | `TARGET_HOST` is empty in your current shell; re-run step 2d |
 | `ssh` hangs or `No route to host` (Linux) | Re-check `ifconfig` (2c) and `ip link` bridge name (2d); for IPv4 AutoIP run `sudo ip route replace <ip>/32 dev <bridge>` |
-| `Connection refused` on Windows `ssh -p 2222` | Verify Terminal 1 finished booting (`Startup complete`) and re-run `mkqnximage --getip` in `C:\qnx_target` to confirm the forwarded port |
+| `Connection refused` on Windows `ssh -p 2222` | Verify Terminal 1 finished booting (`Startup complete`) and `ifconfig` at the `#` prompt shows `vtnet0` with `inet 10.0.2.15` |
 | `Permission denied (publickey)` on `ssh root@...` | Rebuild the VM image with `--ssh-ident` pointing to your `id_ed25519.pub` (step 2a) |
 | `REMOTE HOST IDENTIFICATION HAS CHANGED!` | Clear the old entry after rebuilding a VM: `ssh-keygen -R "<address>"` (or `ssh-keygen -R "[127.0.0.1]:2222"` on Windows) |
 | `/dev/sensor0: No such file or directory` | `standin replay` / `record` is not running; check `pidin \| grep standin` |
