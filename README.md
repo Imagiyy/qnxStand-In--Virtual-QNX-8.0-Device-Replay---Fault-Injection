@@ -357,7 +357,7 @@ Exit codes: **0** = PASS, **1** = FAIL (reason shown on the report banner),
 
 ### Step 5. Look at the HTML reports
 
-Leave the VM SSH session (type `exit` so you are back in Terminal 2's `[HOST]` prompt), then copy the reports to your laptop and open them:
+**Type `exit` first to leave the VM SSH session and return to Terminal 2's `[HOST]` prompt before running `scp` or opening the HTML files**, then copy the reports to your laptop and open them:
 
 **Linux (`[HOST]`, `bash`):**
 ```sh
