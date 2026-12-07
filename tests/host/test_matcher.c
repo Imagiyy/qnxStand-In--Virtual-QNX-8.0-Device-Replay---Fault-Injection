@@ -300,11 +300,33 @@ static void test_real_sensor_session_trace(void) {
     matcher_free(m);
 }
 
+static void test_mismatch_detail_formatting(void) {
+    matcher_decision_t dec;
+    memset(&dec, 0, sizeof(dec));
+    char buf[64];
+
+    dec.mismatch = MATCH_MISMATCH_UNKNOWN_DCMD;
+    dec.expected_arg = 0x40140501U;
+    matcher_format_mismatch_detail(&dec, 0x40049999U, buf, sizeof(buf));
+    assert(strcmp(buf, "unknown_dcmd got=0x40049999 exp=0x40140501") == 0);
+
+    dec.mismatch = MATCH_MISMATCH_READ_EOF;
+    dec.expected_arg = 0U;
+    matcher_format_mismatch_detail(&dec, 16U, buf, sizeof(buf));
+    assert(strcmp(buf, "read_eof") == 0);
+
+    dec.mismatch = MATCH_MISMATCH_WRITE;
+    dec.expected_arg = 8U;
+    matcher_format_mismatch_detail(&dec, 4U, buf, sizeof(buf));
+    assert(strcmp(buf, "write got=4 exp=8") == 0);
+}
+
 int main(void) {
     test_synthetic_relaxed_and_eof();
     test_strict_eof_zero_error_and_enodev();
     test_empty_probe_only_trace();
     test_real_sensor_session_trace();
+    test_mismatch_detail_formatting();
     printf("test_matcher: all tests passed\n");
     return 0;
 }

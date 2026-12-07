@@ -61,6 +61,7 @@ typedef struct matcher_decision {
     uint32_t                rec_seq;
     uint64_t                t_delta_ns;
     matcher_mismatch_kind_t mismatch;
+    uint32_t                expected_arg;
 } matcher_decision_t;
 
 typedef struct matcher         matcher_t;
@@ -89,6 +90,11 @@ void matcher_match_write(matcher_session_t *sess, const uint8_t *in,
 void matcher_match_devctl(matcher_session_t *sess, uint32_t dcmd,
                           const uint8_t *in, uint32_t in_len,
                           matcher_decision_t *dec);
+
+const char *matcher_mismatch_kind_str(matcher_mismatch_kind_t kind);
+void matcher_format_mismatch_detail(const matcher_decision_t *dec,
+                                    uint32_t req_arg,
+                                    char *buf, size_t cap);
 
 #endif /* CORE_MATCHER_H */
 

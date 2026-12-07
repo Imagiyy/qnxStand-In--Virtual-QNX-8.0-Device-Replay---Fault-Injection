@@ -490,6 +490,10 @@ void matcher_match_write(matcher_session_t *sess, const uint8_t *in,
     }
 
     if (found == NULL) {
+        dec->expected_arg = (m->cfg.match_mode == MATCH_MODE_STRICT &&
+                             sess->write_cursor < sc->nwrites)
+                                ? sc->writes[sess->write_cursor].in_len
+                                : sc->writes[0].in_len;
         record_mismatch(sess, "WRITE", in_len, 0U, MATCH_MISMATCH_WRITE,
                         mismatch_errno(m, false), dec);
         return;
@@ -580,12 +584,19 @@ void matcher_match_devctl(matcher_session_t *sess, uint32_t dcmd,
             if (m->cfg.match_mode == MATCH_MODE_STRICT &&
                 sess->devctl_cursor < sc->ndevctls) {
                 expected_seq = sc->devctls[sess->devctl_cursor].seq;
+                dec->expected_arg =
+                    sc->devctls[sess->devctl_cursor].flags_or_dcmd;
                 kind = (sc->devctls[sess->devctl_cursor].flags_or_dcmd == dcmd)
                            ? MATCH_MISMATCH_DEVCTL_PAYLOAD
                            : MATCH_MISMATCH_DEVCTL_ORDER;
             } else {
                 kind = MATCH_MISMATCH_DEVCTL_PAYLOAD;
+                dec->expected_arg = dcmd;
             }
+        } else if (m->cfg.match_mode == MATCH_MODE_STRICT &&
+                   sess->devctl_cursor < sc->ndevctls) {
+            expected_seq = sc->devctls[sess->devctl_cursor].seq;
+            dec->expected_arg = sc->devctls[sess->devctl_cursor].flags_or_dcmd;
         }
         record_mismatch(sess, "DEVCTL", dcmd, expected_seq, kind,
                         mismatch_errno(m, known), dec);
@@ -599,4 +610,46 @@ void matcher_match_devctl(matcher_session_t *sess, uint32_t dcmd,
     dec->nbytes = found->out_len;
     dec->rec_seq = found->seq;
     dec->t_delta_ns = found->t_delta_ns;
+}
+
+const char *matcher_mismatch_kind_str(matcher_mismatch_kind_t kind) {
+    switch (kind) {
+    case MATCH_MISMATCH_EXTRA_OPEN:     return "extra_open";
+    case MATCH_MISMATCH_READ_EOF:       return "read_eof";
+    case MATCH_MISMATCH_UNKNOWN_DCMD:   return "unknown_dcmd";
+    case MATCH_MISMATCH_DEVCTL_PAYLOAD: return "devctl_payload";
+    case MATCH_MISMATCH_DEVCTL_ORDER:   return "devctl_order";
+    case MATCH_MISMATCH_WRITE:          return "write";
+    default:                            return "mismatch";
+    }
+}
+
+void matcher_format_mismatch_detail(const matcher_decision_t *dec,
+                                    uint32_t req_arg,
+                                    char *buf, size_t cap) {
+    if (buf == NULL || cap == 0U) {
+        return;
+    }
+    if (dec == NULL) {
+        snprintf(buf, cap, "mismatch");
+        return;
+    }
+    const char *kind = matcher_mismatch_kind_str(dec->mismatch);
+    if (dec->mismatch == MATCH_MISMATCH_UNKNOWN_DCMD ||
+        dec->mismatch == MATCH_MISMATCH_DEVCTL_ORDER) {
+        if (dec->expected_arg != 0U) {
+            snprintf(buf, cap, "%s got=0x%08x exp=0x%08x",
+                     kind, req_arg, dec->expected_arg);
+        } else {
+            snprintf(buf, cap, "%s got=0x%08x", kind, req_arg);
+        }
+    } else if (dec->mismatch == MATCH_MISMATCH_WRITE &&
+               dec->expected_arg != 0U) {
+        snprintf(buf, cap, "%s got=%u exp=%u",
+                 kind, req_arg, dec->expected_arg);
+    } else if (dec->mismatch == MATCH_MISMATCH_DEVCTL_PAYLOAD) {
+        snprintf(buf, cap, "%s dcmd=0x%08x", kind, req_arg);
+    } else {
+        snprintf(buf, cap, "%s", kind);
+    }
 }
