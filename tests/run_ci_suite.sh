@@ -209,9 +209,9 @@ mkdir -p "${OUT_DIR}"
 if [ ! -f "${DEMO_TRACE}" ]; then
     echo "--- Recording single-session demo trace (${DEMO_TRACE}) ---"
     "${SENSOR_REAL}" > "${OUT_DIR}/sensor_real.log" 2>&1 &
-    sleep 1
+    waitfor /dev/sensor_real 3 >/dev/null 2>&1 || true
     "${STANDIN}" record --target /dev/sensor_real --mount /dev/sensor_rec --out "${DEMO_TRACE}" > "${OUT_DIR}/demo_rec.log" 2>&1 &
-    sleep 1
+    waitfor /dev/sensor_rec 3 >/dev/null 2>&1 || true
     "${DEMO_CLIENT}" --naive /dev/sensor_rec > "${OUT_DIR}/demo_rec_client.log" 2>&1
     rec_rc=$?
     slay standin >/dev/null 2>&1 || true
@@ -362,7 +362,15 @@ start_spare_serial_dev() {
     [ -e /dev/ser3 ] && pre_ser3=1
 
     devc-ser8250 -u2 2f8,3 >/dev/null 2>&1 &
-    sleep 1
+    if [ "${pre_ser3}" -eq 0 ] && [ "${pre_ser2}" -eq 0 ]; then
+        waitfor /dev/ser3 1 >/dev/null 2>&1 || waitfor /dev/ser2 1 >/dev/null 2>&1 || true
+    elif [ "${pre_ser3}" -eq 0 ]; then
+        waitfor /dev/ser3 3 >/dev/null 2>&1 || true
+    elif [ "${pre_ser2}" -eq 0 ]; then
+        waitfor /dev/ser2 3 >/dev/null 2>&1 || true
+    else
+        sleep 1
+    fi
 
     post_pids=$(pidin | awk '/devc-ser8250/ && !seen[$1]++ {print $1}')
     for p in ${post_pids}; do
@@ -423,7 +431,7 @@ run_ser2_record_replay_case() {
     ser_target="${SPARE_SER_DEV}"
 
     "${STANDIN}" record --target "${ser_target}" --mount "${SER_MOUNT}" --out "${SER_TRACE}" > "${ser_rec_log}" 2>&1 &
-    sleep 1
+    waitfor "${SER_MOUNT}" 3 >/dev/null 2>&1 || true
     stty < "${SER_MOUNT}" > "${ser_stty_rec}" 2>&1
     rec_stty_rc=$?
     echo hello > "${SER_MOUNT}" 2>/dev/null
@@ -445,7 +453,7 @@ run_ser2_record_replay_case() {
     fi
 
     "${STANDIN}" replay --trace "${SER_TRACE}" --mount "${SER_MOUNT}" > "${ser_rep_log}" 2>&1 &
-    sleep 1
+    waitfor "${SER_MOUNT}" 3 >/dev/null 2>&1 || true
     stty < "${SER_MOUNT}" > "${ser_stty_rep}" 2>&1
     rep_stty_rc=$?
     echo hello > "${SER_MOUNT}" 2>/dev/null
@@ -494,7 +502,7 @@ run_ser2_fault_cases() {
     ser_target="${SPARE_SER_DEV}"
 
     "${STANDIN}" record --target "${ser_target}" --mount "${SER_MOUNT}" --out "${SER_CLIENT_TRACE}" > "${OUT_DIR}/ser_client_rec.log" 2>&1 &
-    sleep 1
+    waitfor "${SER_MOUNT}" 3 >/dev/null 2>&1 || true
     "${DEMO_CLIENT}" --serial --naive "${SER_MOUNT}" > "${OUT_DIR}/ser_client_rec_cli.log" 2>&1
     ser_cli_rec_rc=$?
     slay standin >/dev/null 2>&1 || true
@@ -577,6 +585,103 @@ fi
 for bname in hang_read3.yaml delay.yaml vanish_recover.yaml; do
     run_check_faults_file "check_demo_${bname}" "${DEMO_TRACE}" "${FAULTS_DIR}/${bname}"
 done
+
+# 9. Verify CLI --version, --junit XML output, and --crc v2 record/replay parity
+run_version_check() {
+    vout=$("${STANDIN}" --version 2>&1)
+    vrc=$?
+    case "${vout}" in
+        standin\ 0.*) vok=1 ;;
+        *) vok=0 ;;
+    esac
+    if [ "${vrc}" -eq 0 ] && [ "${vok}" -eq 1 ]; then
+        record_case_result 1 "standin_version_flag" "${vout}"
+    else
+        record_case_result 0 "standin_version_flag" "rc=${vrc} out=${vout}"
+    fi
+}
+
+run_junit_check() {
+    junit_xml="${OUT_DIR}/junit_fail.xml"
+    junit_html="${OUT_DIR}/junit_fail.html"
+    junit_log="${OUT_DIR}/junit_fail.log"
+    "${STANDIN}" test --trace "${DEMO_TRACE}" \
+        --faults "${FAULTS_DIR}/hang_read3.yaml" \
+        --mount "${MOUNT_DEV}" \
+        --client "${DEMO_CLIENT} --naive ${MOUNT_DEV}" \
+        --timeout 6 \
+        --report "${junit_html}" \
+        --junit "${junit_xml}" > "${junit_log}" 2>&1
+    jrc=$?
+    cleanup_procs
+    if [ "${jrc}" -ne 1 ] || [ ! -s "${junit_xml}" ]; then
+        record_case_result 0 "junit_xml_output" "rc=${jrc} xml_nonempty=$(test -s "${junit_xml}" && echo 1 || echo 0)"
+        return 0
+    fi
+    if ! grep -F "<testsuites" "${junit_xml}" >/dev/null 2>&1 ||
+       ! grep -F "</testsuites>" "${junit_xml}" >/dev/null 2>&1 ||
+       ! grep -F "<failure" "${junit_xml}" >/dev/null 2>&1; then
+        record_case_result 0 "junit_xml_output" "missing expected JUnit elements in ${junit_xml}"
+        return 0
+    fi
+    if ! assert_clean_target "junit_xml_output"; then
+        record_case_result 0 "junit_xml_output" "unclean pidin/mount after test"
+        return 0
+    fi
+    record_case_result 1 "junit_xml_output" "rc=1, valid JUnit XML with failure node"
+}
+
+run_crc_parity_check() {
+    crc_trace="${OUT_DIR}/crc_trace.bin"
+    crc_mount="/dev/sensor_rec_crc"
+    rm -f "${crc_trace}"
+    "${SENSOR_REAL}" > "${OUT_DIR}/crc_sensor_real.log" 2>&1 &
+    waitfor /dev/sensor_real 3 >/dev/null 2>&1 || true
+    "${STANDIN}" record --crc --target /dev/sensor_real --mount "${crc_mount}" --out "${crc_trace}" > "${OUT_DIR}/crc_rec.log" 2>&1 &
+    waitfor "${crc_mount}" 3 >/dev/null 2>&1 || true
+    "${DEMO_CLIENT}" --naive "${crc_mount}" > "${OUT_DIR}/crc_rec_cli.log" 2>&1
+    rec_rc=$?
+    slay standin >/dev/null 2>&1 || true
+    slay sensor_real >/dev/null 2>&1 || true
+    sleep 1
+    cleanup_procs
+
+    if [ "${rec_rc}" -ne 0 ] || [ ! -s "${crc_trace}" ]; then
+        record_case_result 0 "crc_v2_record_replay_parity" "record failed (rc=${rec_rc})"
+        return 0
+    fi
+    dump_out=$("${STANDIN}" dump "${crc_trace}" 2>&1)
+    dump_rc=$?
+    case "${dump_out}" in
+        *"trace version=2 "*) is_v2=1 ;;
+        *) is_v2=0 ;;
+    esac
+    if [ "${dump_rc}" -ne 0 ] || [ "${is_v2}" -ne 1 ]; then
+        record_case_result 0 "crc_v2_record_replay_parity" "dump rc=${dump_rc} out=${dump_out}"
+        return 0
+    fi
+    "${STANDIN}" test --trace "${crc_trace}" \
+        --faults "${FAULTS_DIR}/hang_read3.yaml" \
+        --mount "${MOUNT_DEV}" \
+        --client "${DEMO_CLIENT} --robust ${MOUNT_DEV}" \
+        --timeout 6 \
+        --report "${OUT_DIR}/crc_replay.html" > "${OUT_DIR}/crc_replay.log" 2>&1
+    rep_rc=$?
+    cleanup_procs
+    if [ "${rep_rc}" -ne 0 ]; then
+        record_case_result 0 "crc_v2_record_replay_parity" "v2 replay rc=${rep_rc}"
+        return 0
+    fi
+    if ! assert_clean_target "crc_v2_record_replay_parity"; then
+        record_case_result 0 "crc_v2_record_replay_parity" "unclean pidin/mount after v2 replay"
+        return 0
+    fi
+    record_case_result 1 "crc_v2_record_replay_parity" "v2 dump ok and robust replay rc=0"
+}
+
+run_version_check
+run_junit_check
+run_crc_parity_check
 
 echo "=== CI SUMMARY: passed=${PASSED} failed=${FAILED} reports=${OUT_DIR} ==="
 if [ "${FAILED}" -ne 0 ]; then
