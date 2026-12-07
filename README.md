@@ -148,9 +148,11 @@ If it prints `QNX noname 8.0.0 ... x86pc x86_64` (accept the host key prompt wit
 Ensure you have an SSH public key (`%USERPROFILE%\.ssh\id_ed25519.pub`), convert its path to forward slashes (required because `mkqnximage` runs in a POSIX shell and strips Windows backslashes), and build the QNX 8.0 `x86_64` QEMU image. **[HOST]** (Terminal 1, `cmd.exe`):
 
 ```bat
+if not exist "%USERPROFILE%\.ssh" mkdir "%USERPROFILE%\.ssh"
 if not exist "%USERPROFILE%\.ssh\id_ed25519.pub" ssh-keygen -q -t ed25519 -N "" -f "%USERPROFILE%\.ssh\id_ed25519"
 call C:\qnx800\qnxsdp-env.bat
-mkdir C:\qnx_target && cd /d C:\qnx_target
+if not exist C:\qnx_target mkdir C:\qnx_target
+cd /d C:\qnx_target
 set "SSH_PUB=%USERPROFILE:\=/%/.ssh/id_ed25519.pub"
 mkqnximage --type=qemu --arch=x86_64 --ssh-ident="%SSH_PUB%" --build
 ```
@@ -173,7 +175,9 @@ cd /d C:\qnx_target
 Under Windows QEMU software emulation with `-cpu max`, QNX OpenSSL AES-GCM negotiation triggers `Corrupted MAC on input`. Pin `aes128-ctr` and `hmac-sha2-256` once in `%USERPROFILE%\.ssh\config` so plain `ssh` and `scp` work without extra flags. Open a **second** `cmd.exe` window **[HOST]** (Terminal 2):
 
 ```bat
-(
+if not exist "%USERPROFILE%\.ssh" mkdir "%USERPROFILE%\.ssh"
+findstr /c:"Host 127.0.0.1" "%USERPROFILE%\.ssh\config" >nul 2>&1
+if errorlevel 1 (
 echo.
 echo Host 127.0.0.1
 echo     User root
@@ -218,13 +222,13 @@ make secpol        # compiles optional secpol/standin.pol -> build/qnx/standin_s
 
 ```bat
 call C:\qnx800\qnxsdp-env.bat
-git clone [https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git](https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git) standin-qnx
+if not exist standin-qnx git clone [https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git](https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git) standin-qnx
 cd /d standin-qnx
-make qnx           # cross-compiles build/qnx/{standin,sensor_real,standin_proxy,test_client,demo_client}
-make secpol        # compiles optional secpol/standin.pol -> build/qnx/standin_secpol.bin
+make qnx
+make secpol
 ```
 
-*(To run `make host`, `make test-host`, and generate `synth_faults/*.yaml` via `standin_host`, open a WSL2 Ubuntu shell in the same repo directory.)*
+This cross-compiles `build/qnx/{standin,sensor_real,standin_proxy,test_client,demo_client}` and compiles the optional `build/qnx/standin_secpol.bin`. *(To run `make host`, `make test-host`, and generate `synth_faults/*.yaml` via `standin_host`, open a WSL2 Ubuntu shell in the same repo directory.)*
 
 ### 3b. Generate extra fault files and copy everything to the VM
 
@@ -358,7 +362,7 @@ xdg-open /tmp/fail.html
 
 **Windows (`[HOST]`, `cmd.exe`):**
 ```bat
-scp -O -P %QNX_PORT% root@127.0.0.1:/tmp/pass.html root@127.0.0.1:/tmp/fail.html "%TEMP%\"
+scp -O -P %QNX_PORT% root@127.0.0.1:/tmp/pass.html root@127.0.0.1:/tmp/fail.html "%TEMP%"
 start "" "%TEMP%\pass.html"
 start "" "%TEMP%\fail.html"
 ```
@@ -458,7 +462,7 @@ Restart the VM in Terminal 1 (`mkqnximage --run` on Linux, or the QEMU command f
   ```
 - **Windows (`[HOST]`):**
   ```bat
-  scp -O -P %QNX_PORT% build/qnx/standin_secpol.bin "%QNX_TARGET%\x86_64\bin\secpolpush" root@127.0.0.1:/tmp/
+  scp -O -P %QNX_PORT% build/qnx/standin_secpol.bin "%QNX_TARGET%/x86_64/bin/secpolpush" root@127.0.0.1:/tmp/
   ssh -p %QNX_PORT% root@127.0.0.1
   ```
 
