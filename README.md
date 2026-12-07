@@ -509,7 +509,7 @@ backend driver path during `standin record` was **not** verified.
 | `REMOTE HOST IDENTIFICATION HAS CHANGED!` | Clear the old entry after rebuilding a VM: `ssh-keygen -R "<address>"` (or `ssh-keygen -R "[127.0.0.1]:2222"` on Windows) |
 | `/dev/sensor0: No such file or directory` | `standin replay` / `record` is not running; check `pidin \| grep standin` |
 | Stale processes confuse results | `slay -f standin; slay -f sensor_real; slay -f demo_client` inside `[QNX]` |
-| Suite fails on `synth_*` or count is not 25 | Run the `ai_fault_gen.py` + `scp` of `synth_faults/*.yaml` in step 3b |
+| Suite fails on `synth_*` or count is not 50 | Run the `ai_fault_gen.py` + `scp` of `synth_faults/*.yaml` in step 3b |
 | Security policy locked you out | Reboot the VM (the runtime policy is cleared on reboot) |
 
 ---
@@ -588,3 +588,4 @@ Design rule: I/O handlers never block. `delay` and `hang` park the request and r
 ### License
 
 MIT. See [LICENSE](LICENSE).
+

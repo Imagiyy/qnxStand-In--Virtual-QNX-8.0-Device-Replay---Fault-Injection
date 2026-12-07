@@ -389,6 +389,7 @@ ssh "root@${TARGET_HOST}" "sh /tmp/run_ci_suite.sh"
 === Stand-In Target CI Suite ===
 --- Initial pidin check ---
      pid tid name                         prio STATE          Blocked                     
+--- Recording single-session demo trace (/tmp/demo_trace.bin) ---
 PASS  hang_robust (standin test rc=0, expected 0)
 PASS  hang_naive_watchdog (standin test rc=1, expected 1)
 PASS  delay_robust (standin test rc=0, expected 0)
@@ -399,13 +400,38 @@ PASS  synth_03_eagain_burst (standin test rc=0, expected 0)
 PASS  synth_04_delay_end (standin test rc=0, expected 0)
 PASS  corrupt_vanish_test_client (standin test rc=0, expected 0)
 PASS  vanish_robust_recover (standin test rc=0, expected 0)
+PASS  vanish_missing_reconnect_fail (standin test rc=1, expected 1)
+PASS  vanish_all_four_guards_pass (standin test rc=0, expected 0)
+PASS  corrupt_flip_naive_contract_fail (standin test rc=1, expected 1)
+PASS  corrupt_flip_guarded_pass (standin test rc=0, expected 0)
+PASS  corrupt_zero_naive_contract_fail (standin test rc=1, expected 1)
+PASS  corrupt_zero_guarded_pass (standin test rc=0, expected 0)
+PASS  corrupt_stale_naive_contract_fail (standin test rc=1, expected 1)
+PASS  corrupt_stale_guarded_pass (standin test rc=0, expected 0)
+PASS  hang_uncoop_robust_fail (standin test rc=1, expected 1)
+PASS  hang_uncoop_isolated_pass (standin test rc=0, expected 0)
+PASS  hang_uncoop_robust_event (found 'unblock ignored' in report JSON)
 PASS  bad_yaml_harness_err (standin test rc=2, expected 2)
 PASS  devc_ser8250_stty_echo_replay (/dev/ser3 stty diff=0, write ok, mismatches=0)
+PASS  devc_ser8250_fault_record (recorded /dev/ser3, spare path removed)
+PASS  serial_devctl_errno_naive_fail (standin test rc=1, expected 1)
+PASS  serial_devctl_errno_robust_pass (standin test rc=0, expected 0)
+PASS  serial_write_hang_naive_fail (standin test rc=1, expected 1)
+PASS  serial_write_hang_robust_pass (standin test rc=0, expected 0)
+PASS  serial_vanish_naive_fail (standin test rc=1, expected 1)
+PASS  serial_vanish_robust_pass (standin test rc=0, expected 0)
+PASS  check_corrupt_flip.yaml (check-faults: scenario=demo_corrupt_flip rules=1 warnings=0)
+PASS  check_corrupt_stale.yaml (check-faults: scenario=demo_corrupt_stale rules=1 warnings=0)
 PASS  check_corrupt_vanish.yaml (check-faults: scenario=sensor_corrupt_and_vanish rules=2 warnings=0)
+PASS  check_corrupt_zero.yaml (check-faults: scenario=demo_corrupt_zero rules=1 warnings=0)
 PASS  check_delay.yaml (check-faults: scenario=sensor_delay_on_reads rules=1 warnings=0)
 PASS  check_errno_eio.yaml (check-faults: scenario=sensor_devctl_eio rules=1 warnings=0)
 PASS  check_hang.yaml (check-faults: scenario=sensor_hang_on_second_read rules=1 warnings=0)
 PASS  check_hang_read3.yaml (check-faults: scenario=demo_hang_on_read_3 rules=1 warnings=0)
+PASS  check_hang_uncoop_read3.yaml (check-faults: scenario=demo_hang_uncoop_read_3 rules=1 warnings=0)
+PASS  check_serial_devctl_errno.yaml (check-faults: scenario=serial_devctl_errno_eio rules=1 warnings=0)
+PASS  check_serial_vanish.yaml (check-faults: scenario=serial_vanish_recover_500ms rules=1 warnings=0)
+PASS  check_serial_write_hang.yaml (check-faults: scenario=serial_write_hang_coop rules=1 warnings=0)
 PASS  check_vanish_recover.yaml (check-faults: scenario=demo_vanish_recover_500ms rules=1 warnings=0)
 PASS  check_synth_01_hang_after_cfg.yaml (check-faults: scenario=synth_hang_after_cfg rules=1 warnings=0)
 PASS  check_synth_02_bitflip_nonzero.yaml (check-faults: scenario=synth_bitflip_nonzero_byte rules=1 warnings=0)
@@ -414,7 +440,7 @@ PASS  check_synth_04_delay_end.yaml (check-faults: scenario=synth_delay_near_end
 PASS  check_demo_hang_read3.yaml (check-faults: scenario=demo_hang_on_read_3 rules=1 warnings=0)
 PASS  check_demo_delay.yaml (check-faults: scenario=sensor_delay_on_reads rules=1 warnings=0)
 PASS  check_demo_vanish_recover.yaml (check-faults: scenario=demo_vanish_recover_500ms rules=1 warnings=0)
-=== CI SUMMARY: passed=25 failed=0 reports=/tmp/ci_reports ===
+=== CI SUMMARY: passed=50 failed=0 reports=/tmp/ci_reports ===
 ```
 
 **If this fails:**
