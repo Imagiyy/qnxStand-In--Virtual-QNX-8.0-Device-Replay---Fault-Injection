@@ -401,7 +401,7 @@ It runs every scenario (hang, delay, errno, corrupt, vanish, bad YAML, stock `de
 Expected final summary line:
 
 ```text
-=== CI SUMMARY: passed=47 failed=0 reports=/tmp/ci_reports ===
+=== CI SUMMARY: passed=50 failed=0 reports=/tmp/ci_reports ===
 ```
 
 Some scenarios are *expected to make the client fail* (for example an injected `EIO`).
