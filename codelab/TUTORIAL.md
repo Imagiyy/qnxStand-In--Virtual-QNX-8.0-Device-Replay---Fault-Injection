@@ -508,7 +508,7 @@ demo_client: path=naive completed=6/6 status=PASS
 
 ---
 
-## Step 8: Catch Silent Corrupt & Stale Passes with Output Contracts (`--forbid-substr`, `--expect-substr`)
+## Step 9: Catch Silent Corrupt & Stale Passes with Output Contracts (`--forbid-substr`, `--expect-substr`)
 
 A naive client that accepts bit-flipped, zeroed, or stale data and exits `0` would pass a naive exit-code check. Use `standin test` output contracts (`--expect-substr`, `--forbid-substr`, `--expect-golden`) with `--guard-validate` to enforce payload integrity:
 
@@ -527,7 +527,7 @@ A naive client that accepts bit-flipped, zeroed, or stale data and exits `0` wou
 
 ---
 
-## Step 9: Survive Uncooperative Hangs (`ignore_unblock: true` + `--isolated`)
+## Step 10: Survive Uncooperative Hangs (`ignore_unblock: true` + `--isolated`)
 
 When a QNX Resource Manager ignores `_PULSE_CODE_UNBLOCK` ([hang_uncoop_read3.yaml](../faults/hang_uncoop_read3.yaml)), `TimerTimeout()` cannot unblock a wedged thread, and even `exit(0)` or `SIGKILL` leaves the process alive until the server replies. `demo_client --isolated` runs blocking I/O in a detached worker process, prints `safety=SAFE_STATE`, and exits `0` on a bounded deadline while `standin test` drains `replay` before reaping:
 
@@ -540,17 +540,19 @@ When a QNX Resource Manager ignores `_PULSE_CODE_UNBLOCK` ([hang_uncoop_read3.ya
 
 ---
 
-## Step 10: Fault-Inject a Stock QNX Driver (`devc-ser8250`, `--serial`)
+## Step 11: Fault-Inject a Stock QNX Driver (`devc-ser8250`, `--serial`)
 
-Record `OPEN`, `DEVCTL` (`tcgetattr`/`tcsetattr`), `WRITE`, and `CLOSE` from an unmodified `devc-ser8250` instance on a spare port, slay the real driver so the path is gone, and inject faults (`DEVCTL` `errno`, `WRITE` `hang`, `WRITE` `vanish`):
+Record `OPEN`, `DEVCTL` (`tcgetattr`/`tcsetattr`), `WRITE`, and `CLOSE` from a spare `devc-ser8250` instance (creates `/dev/ser3` if `/dev/ser2` already exists from boot, or `/dev/ser2` otherwise), kill only that spare driver PID so `/dev/ser1` console stays alive and the recorded path is gone, and inject faults (`DEVCTL` `errno`, `WRITE` `hang`, `WRITE` `vanish`):
 
 ```sh
 devc-ser8250 -u2 2f8,3 &
 sleep 1
-/tmp/standin record --target /dev/ser2 --mount /dev/ser_rec --out /tmp/ser_cli.bin &
+SPARE_PID=$(pidin | awk '/devc-ser8250/{print $1}' | sort -u | tail -n 1)
+SER_DEV=$([ -e /dev/ser3 ] && echo /dev/ser3 || echo /dev/ser2)
+/tmp/standin record --target "${SER_DEV}" --mount /dev/ser_rec --out /tmp/ser_cli.bin &
 sleep 1
 /tmp/demo_client --serial --naive /dev/ser_rec
-slay standin; slay -f devc-ser8250
+slay standin; slay -f "${SPARE_PID}"
 
 # Naive FAILs vs. Robust PASSes (at-least-once write retry policy):
 /tmp/standin test --trace /tmp/ser_cli.bin --faults /tmp/faults/serial_write_hang.yaml \
