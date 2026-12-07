@@ -13,7 +13,7 @@ disappearing) and check whether your application survives.
 
 **Tested on:**
 - **Linux host:** Fedora 44 (`x86_64`), QNX SDP 8.0, QEMU `x86_64` VM (full suite: host tests + QNX target CI)
-- **Windows host:** Windows 10/11 (`x86_64`), QNX SDP 8.0 (`cmd.exe`), QEMU `x86_64` VM — `make qnx`, `make secpol`, local QEMU target boot/SSH, and full target CI (`50/50`) verified; host ASan/UBSan tests (`make host`, `make test-host`) and `standin_host` run via WSL2
+- **Windows host (`untested; may work`):** Windows 10/11 (`x86_64`), QNX SDP 8.0 (`cmd.exe`), QEMU `x86_64` VM — untested in this verification run; `make host` and `make test-host` require Linux or WSL2
 
 ---
 
@@ -47,7 +47,7 @@ In Terminal 1, enter `bash` first (press Enter so your prompt becomes `bash-...$
 qcc -V 2>&1 | head
 ```
 
-### Windows 10/11 (`x86_64`)
+### Windows 10/11 (`x86_64` — untested; may work)
 - `git`, OpenSSH Client (built into Windows 10/11), Python 3 (`python`), and QEMU for Windows (`winget install -e --id SoftwareFreedomConservancy.QEMU`)
 - **QNX SDP 8.0** installed at `C:\qnx800`
 - *(Optional)* **WSL2 (Ubuntu)** if you want to run the Linux host ASan/UBSan unit tests (`make host` and `make test-host`) and synthesize `synth_faults/*.yaml` via `standin_host`
@@ -141,7 +141,7 @@ If it prints `QNX noname 8.0.0 ... x86pc x86_64` (accept the host key prompt wit
 </details>
 
 <details>
-<summary><strong>Option 2: Windows Host (Windows 10/11 — Local Port Forwarding)</strong></summary>
+<summary><strong>Option 2: Windows Host (Windows 10/11 — Local Port Forwarding, untested; may work)</strong></summary>
 
 ### 2a. One-time: build the VM image (skip if `C:\qnx_target\output\ifs.bin` already exists)
 
