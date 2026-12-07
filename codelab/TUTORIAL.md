@@ -292,17 +292,17 @@ standin replay: mounted /dev/sensor0 (trace=/tmp/demo_trace.bin, sessions=1)
 demo_client: path=naive dev=/dev/sensor0 reads=6
 demo_client[naive]: read[0] seq=0 ch0=0 ch1=331 status=0x00000000
 demo_client[naive]: read[1] seq=1 ch0=37 ch1=432 status=0x00000000
-Terminated 
-standin replay: shutdown requests_served=5 mismatches=0 faults=1 delays=0 unblocks=1 drained=0 stale_pulses=0 vanishes=0 recoveries=0
-standin test: verdict=FAIL scenario=demo_hang_on_read_3 client_exit=143 requests=5 mismatches=0 faults=1 unblocks=1 drained=0 pending_remaining=0 report=/tmp/fail.html reason=watchdog timeout reached (SIGTERM)
+demo_client[naive]: read[2] failed errno=19 (No such device)
+standin replay: shutdown requests_served=5 mismatches=0 faults=1 delays=0 unblocks=0 drained=1 stale_pulses=0 vanishes=0 recoveries=0
+standin test: verdict=FAIL scenario=demo_hang_on_read_3 client_exit=1 requests=5 mismatches=0 faults=1 unblocks=0 drained=1 pending_remaining=0 report=/tmp/fail.html reason=watchdog timeout reached (replay drained ENODEV); require_unblock=true but unblocks=0
 naive_test_rc=1
 standin replay: faults loaded (demo_hang_on_read_3, b4: all 5 fault classes active)
 standin replay: mounted /dev/sensor0 (trace=/tmp/demo_trace.bin, sessions=1)
 demo_client: path=robust dev=/dev/sensor0 reads=6 timeout_ms=200 max_retries=8 reopen_delay_ms=100
 demo_client[robust]: read[0] seq=0 ch0=0 ch1=331 status=0x00000000
 demo_client[robust]: read[1] seq=1 ch0=37 ch1=432 status=0x00000000
-demo_client[robust]: read[2] seq=2 ch0=75 ch1=659 status=0x00000000
 demo_client[robust]: read[2] retry 1/8 errno=4 (Interrupted function call)
+demo_client[robust]: read[2] seq=2 ch0=75 ch1=659 status=0x00000000
 demo_client[robust]: read[3] seq=3 ch0=100 ch1=800 status=0x00000000
 demo_client[robust]: read[4] seq=4 ch0=131 ch1=127 status=0x00000000
 demo_client[robust]: read[5] seq=5 ch0=162 ch1=657 status=0x00000000
@@ -312,7 +312,7 @@ standin test: verdict=PASS scenario=demo_hang_on_read_3 client_exit=0 requests=9
 robust_test_rc=0
 ```
 
-`/tmp/fail.html` shows `FAIL`, `Reason: watchdog timeout reached (SIGTERM)`, and `Client Exit 143 (watchdog timeout reached)` on the banner/summary; `/tmp/pass.html` shows `PASS`.
+Because `standin test` stops `standin replay` before reaping the client on watchdog timeout, the parked read drains with `ENODEV` (`drained=1`, `unblocks=0`) and `demo_client --naive` exits `1`. `/tmp/fail.html` shows `FAIL`, `Reason: watchdog timeout reached (replay drained ENODEV); require_unblock=true but unblocks=0`, and `Client Exit 1 (watchdog timeout reached)` on the banner/summary; `/tmp/pass.html` shows `PASS` (`unblocks=1`).
 
 **If this fails:**
 - Exit code `2` (and no HTML report written): a harness error occurred (bad CLI args, missing `/tmp/demo_trace.bin` or `/tmp/faults/hang_read3.yaml`, or `/dev/sensor0` still mounted). Re-run `slay -f standin; ls /tmp/demo_trace.bin /tmp/faults/hang_read3.yaml`.

@@ -334,7 +334,7 @@ with the driver gone.
 `faults/hang_read3.yaml` makes the third read never answer. `standin test` runs your
 client against the replay and reports PASS or FAIL.
 
-**[QNX]** A client that waits forever fails (exit code `1`):
+**[QNX]** A client that waits forever fails (exit code `1` — when the watchdog fires, `standin test` stops `standin replay` first so the parked read drains with `ENODEV`, the naive client prints `errno=19` and exits `1`, and the FAIL banner reads `watchdog timeout reached (replay drained ENODEV); require_unblock=true but unblocks=0` with `drained=1`, `unblocks=0`):
 
 ```sh
 /tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/hang_read3.yaml \
@@ -343,7 +343,7 @@ client against the replay and reports PASS or FAIL.
 echo "exit code: $?"
 ```
 
-**[QNX]** A client with a timeout and retry passes (exit code `0`):
+**[QNX]** A client with a timeout and retry unblocks with `EINTR` (`unblocks=1`) and passes (exit code `0`):
 
 ```sh
 /tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/hang_read3.yaml \
