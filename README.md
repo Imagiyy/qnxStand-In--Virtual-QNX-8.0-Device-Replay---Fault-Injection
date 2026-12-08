@@ -219,7 +219,7 @@ make qnx           # cross-compiles build/qnx/{standin,sensor_real,standin_proxy
 make secpol        # compiles optional secpol/standin.pol -> build/qnx/standin_secpol.bin
 ```
 
-Host builds also support CMake + CTest (`cmake -B build/cmake -G Ninja && cmake --build build/cmake && ctest --test-dir build/cmake --output-on-failure`) and staged installation via `make install DESTDIR=/tmp/stage PREFIX=/usr`.
+Host and QNX builds also support CMake (`cmake -B build/cmake -G Ninja && cmake --build build/cmake && ctest --test-dir build/cmake --output-on-failure` on host, or `-DCMAKE_TOOLCHAIN_FILE=cmake/qnx-sdp8.cmake [-DQNX_ARCH=aarch64le]` for QNX) and staged installation of binaries, `libstandin_core.a`, `standin.pc`, C++17-compatible headers, fault YAMLs, and `man/man1/*.1` (`cmake --install` or `make install DESTDIR=/tmp/stage PREFIX=/usr`).
 
 Copy the URL as plain text. If your paste shows `[ ]` or `( )`, delete them and keep only the `https://` address. Run `pwd` and `ls` to confirm you are in `standin-qnx` before running `make`.
 
@@ -523,14 +523,14 @@ backend driver path during `standin record` was **not** verified.
 
 | Command | Purpose |
 |---|---|
-| `standin record --target T --mount M --out trace.bin [--crc] [--mode 0660]` | Proxy and record (`--crc` enables v2 CRC32C) |
+| `standin record --target T --mount M --out trace.bin [--crc] [--mode 0660] [--uid id] [--gid id]` | Proxy and record (`--crc` enables v2 CRC32C) |
 | `standin replay --trace trace.bin --mount M [--faults f.yaml]` | Virtual device, with optional faults (`--mode`, `--uid`, `--gid`) |
 | `standin test --trace T --faults F --cmd "<client>" --report out.html [--json out.json] [--junit out.xml] [--timeout-s N]` | Run a client and judge it (HTML/JSON/JUnit XML) |
 | `standin dump --trace trace.bin [--json]` | Print a trace (v1 or CRC-verified v2) |
 | `standin --version` / `standin_host --version` | Print version (`-V`) |
 
-Replay flags: `--eof=wrap|zero|error`, `--match=relaxed|strict`, `--extra-opens=reuse|enodev`,
-`--on-mismatch=default|enosys|einval`, `--mode=<octal>` (default `0660`), `--uid=<id>`, `--gid=<id>`, `--check-faults`, `-v`, `-V`.
+All subcommands and `standin_proxy` use `getopt_long()`, default device permissions to `0660`, and drop unneeded root abilities via `procmgr_ability()` after `resmgr_attach()`. Replay flags: `--eof=wrap|zero|error`, `--match=relaxed|strict`, `--extra-opens=reuse|enodev`,
+`--on-mismatch=default|enosys|einval`, `--mode=<octal>` (default `0660`), `--uid=<id>`, `--gid=<id>`, `--check-faults`, `-v`, `-V`. See `man/standin.1` and `man/standin_host.1`.
 
 ### Fault types (YAML)
 
@@ -556,6 +556,8 @@ Replay flags: `--eof=wrap|zero|error`, `--match=relaxed|strict`, `--extra-opens=
 | `io_unblock` | `qnx/replay.c`, `qnx/pending.c` | `replay_io_unblock()` -> `pending_handle_unblock()` |
 | `TimerTimeout` | `qnx/demo_client.c`, `qnx/test_client.c`, `qnx/record.c` | `run_robust()`, `timed_read()`, `arm_backend_timeout()` |
 | `secpol` | `secpol/standin.pol` | built by `make secpol`, applied with `secpolpush` and `on -T` |
+| `procmgr_ability` | `qnx/qnx_priv.h`, `qnx/replay.c`, `qnx/record.c`, `qnx/standin_proxy.c` | `standin_drop_rm_abilities()` |
+| `slog2` (`slog2_register` / `vslog2f`) | `qnx/qnx_log.h`, `qnx/replay.c`, `qnx/record.c`, `qnx/test.c` | `qnx_log_init()`, `qnx_log_msg()` |
 
 Design rule: I/O handlers never block. `delay` and `hang` park the request and return
 `_RESMGR_NOREPLY`; the reply comes later from a timer pulse or from `io_unblock`.

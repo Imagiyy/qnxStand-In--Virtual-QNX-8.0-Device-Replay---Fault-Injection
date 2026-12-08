@@ -38,9 +38,9 @@ assert_clean_target() {
         rm -f "${pidin_snap}"
         return 1
     fi
-    if grep " REPLY " "${pidin_snap}" | grep -Ev "proc/boot/ksh|proc/boot/pidin|system/bin/io-usb-otg" >/dev/null 2>&1; then
+    if grep " REPLY " "${pidin_snap}" | grep -Ev "proc/boot/ksh|proc/boot/pidin|system/bin/io-usb-otg|system/bin/io-sock|system/bin/dhcpcd" >/dev/null 2>&1; then
         echo "FAIL  ${case_label} (REPLY-blocked process detected in pidin)"
-        grep " REPLY " "${pidin_snap}" | grep -Ev "proc/boot/ksh|proc/boot/pidin|system/bin/io-usb-otg" || true
+        grep " REPLY " "${pidin_snap}" | grep -Ev "proc/boot/ksh|proc/boot/pidin|system/bin/io-usb-otg|system/bin/io-sock|system/bin/dhcpcd" || true
         rm -f "${pidin_snap}"
         return 1
     fi

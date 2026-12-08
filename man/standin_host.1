@@ -1,0 +1,26 @@
+.TH STANDIN_HOST 1 "2026-12-08" "Stand-In 0.2.0" "User Commands"
+.SH NAME
+standin_host \- Host-portable Stand-In trace dumper and fault YAML validator
+.SH SYNOPSIS
+.B standin_host
+.I command
+.RI [ options ]
+.br
+.B standin_host
+.BR \-V | \-\-version
+.br
+.B standin_host
+.BR \-h | \-\-help
+.SH DESCRIPTION
+.B standin_host
+runs on Linux/POSIX hosts without QNX headers to inspect recorded Stand-In
+traces and validate fault YAML specifications against trace contents.
+.SH COMMANDS
+.TP
+.B dump \-\-trace \fItrace.bin\fR [\fB\-\-json\fR]
+Decode a v1 or v2 (\fB\-\-crc\fR) trace and print summary metadata or JSON Lines.
+.TP
+.B check-faults \-\-trace \fItrace.bin\fR \-\-faults \fIfaults.yaml\fR
+Validate fault YAML rules against a trace and report any unreachable rules.
+.SH SEE ALSO
+.BR standin (1)

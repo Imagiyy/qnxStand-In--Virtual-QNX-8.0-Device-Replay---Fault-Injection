@@ -1,0 +1,51 @@
+.TH STANDIN 1 "2026-12-08" "Stand-In 0.2.0" "User Commands"
+.SH NAME
+standin \- QNX 8.0 virtual Resource Manager device replay and fault-injection tool
+.SH SYNOPSIS
+.B standin
+.I command
+.RI [ options ]
+.br
+.B standin
+.BR \-V | \-\-version
+.br
+.B standin
+.BR \-h | \-\-help
+.SH DESCRIPTION
+.B standin
+records live QNX 8.0 Resource Manager I/O (\fIopen\fR, \fIread\fR, \fIwrite\fR,
+\fIdevctl\fR, \fIclose\fR) into a portable binary trace and replays the
+virtual device offline with deterministic fault injection.
+.SH COMMANDS
+.TP
+.B record
+Forward requests to a target device and write a v1 or v2 (\fB\-\-crc\fR) trace.
+Supports \fB\-\-target\fR, \fB\-\-mount\fR, \fB\-\-out\fR, \fB\-\-timeout-ms\fR,
+\fB\-\-crc\fR, \fB\-\-mode\fR (default 0660), \fB\-\-uid\fR, \fB\-\-gid\fR, \fB\-v\fR, \fB\-V\fR.
+.TP
+.B replay
+Serve a virtual device from a recorded trace with optional YAML fault rules.
+Supports \fB\-\-trace\fR, \fB\-\-mount\fR, \fB\-\-faults\fR, \fB\-\-check-faults\fR,
+\fB\-\-stats-out\fR, \fB\-\-eof\fR, \fB\-\-match\fR, \fB\-\-extra-opens\fR,
+\fB\-\-on-mismatch\fR, \fB\-\-mode\fR (default 0660), \fB\-\-uid\fR, \fB\-\-gid\fR, \fB\-v\fR, \fB\-V\fR.
+.TP
+.B test
+Launch \fBstandin replay\fR, run a client command under a watchdog, evaluate
+\fIexpect:\fR and stdout contracts, and emit HTML, JSON, and JUnit XML reports.
+Supports \fB\-\-junit\fR, \fB\-\-json\fR, \fB\-\-expect-substr\fR, \fB\-\-forbid-substr\fR,
+\fB\-\-expect-golden\fR, \fB\-\-timeout-s\fR, \fB\-v\fR, \fB\-V\fR.
+.TP
+.B dump
+Decode and print a v1 or v2 trace file (pass \fB\-\-json\fR for JSON Lines).
+.SH EXIT STATUS
+.TP
+.B 0
+Success / test verdict PASS.
+.TP
+.B 1
+Test verdict FAIL or runtime failure.
+.TP
+.B 2
+Usage, argument, or harness error.
+.SH SEE ALSO
+.BR standin_host (1)

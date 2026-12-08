@@ -25,9 +25,12 @@ jobs:
         run: |
           cppcheck --error-exitcode=1 --enable=warning,portability --std=c11 \
             -I include -I core core/ tools/standin_host.c
-      - name: Python bytecode & unit checks (no binaries required)
+      - name: Python bytecode, lint, and type checks
         run: |
+          python3 -m pip install --quiet ruff mypy
           python3 -m py_compile tools/ai_fault_gen.py tests/host/test_ai_fault_gen.py
+          ruff check tools/ai_fault_gen.py tests/host/test_ai_fault_gen.py
+          mypy --ignore-missing-imports tools/ai_fault_gen.py tests/host/test_ai_fault_gen.py
 
   build-and-test:
     needs: section8-and-lint
@@ -53,10 +56,18 @@ jobs:
           ./build/cmake/standin_host --version
       - name: Run CTest (${{ matrix.compiler }})
         run: ctest --test-dir build/cmake --output-on-failure
-      - name: Test CMake install
+      - name: Test CMake install and C++ header compatibility
         run: |
           cmake --install build/cmake --prefix build/stage
           test -x build/stage/bin/standin_host
+          test -f build/stage/lib/pkgconfig/standin.pc
+          echo '#include "fault_cfg.h"
+          #include "fault_engine.h"
+          #include "matcher.h"
+          #include "report.h"
+          #include "trace.h"
+          #include "standin_version.h"
+          int main(void) { return 0; }' | ${CXX:-c++} -std=c++17 -Wall -Wextra -Werror -x c++ - -Ibuild/stage/include/standin -c -o /dev/null
       - name: Run clang-tidy (clang job)
         if: matrix.compiler == 'clang'
         run: |
