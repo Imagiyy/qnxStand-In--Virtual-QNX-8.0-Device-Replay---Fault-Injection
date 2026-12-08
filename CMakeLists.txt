@@ -93,9 +93,29 @@ else()
         @ONLY
     )
 
+    include(CMakePackageConfigHelpers)
+    configure_package_config_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/standinConfig.cmake.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/standinConfig.cmake"
+        INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/standin"
+    )
+    write_basic_package_version_file(
+        "${CMAKE_CURRENT_BINARY_DIR}/standinConfigVersion.cmake"
+        VERSION "${PROJECT_VERSION}"
+        COMPATIBILITY SameMajorVersion
+    )
+
     install(TARGETS standin_host standin_core
+        EXPORT standinTargets
         RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
         ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+    install(EXPORT standinTargets
+        NAMESPACE standin::
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/standin")
+    install(FILES
+        "${CMAKE_CURRENT_BINARY_DIR}/standinConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/standinConfigVersion.cmake"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/standin")
     install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/"
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/standin"
         FILES_MATCHING PATTERN "*.h")
@@ -114,4 +134,15 @@ else()
     install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/man/"
         DESTINATION "${CMAKE_INSTALL_MANDIR}/man1"
         FILES_MATCHING PATTERN "*.1")
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/completions/"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/standin/completions")
+
+    set(CPACK_PACKAGE_NAME "standin")
+    set(CPACK_PACKAGE_VENDOR "Stand-In")
+    set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
+        "Virtual QNX 8.0 Resource Manager replay and fault-injection suite")
+    set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+    set(CPACK_GENERATOR "TGZ")
+    include(CPack)
 endif()

@@ -115,11 +115,12 @@ deploy: qnx
 	scp -O -P $(QNX_PORT) faults/*.yaml $(QNX_USER)@$(SCP_HOST):$(QNX_DEST_DIR)/faults/
 
 install: host
-	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(PREFIX)/include/standin" "$(DESTDIR)$(PREFIX)/share/standin/faults" "$(DESTDIR)$(PREFIX)/share/man/man1"
+	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(PREFIX)/include/standin" "$(DESTDIR)$(PREFIX)/share/standin/faults" "$(DESTDIR)$(PREFIX)/share/man/man1" "$(DESTDIR)$(PREFIX)/share/standin/completions"
 	install -m 0755 $(BUILD_HOST)/standin_host "$(DESTDIR)$(PREFIX)/bin/standin_host"
 	install -m 0644 include/*.h core/*.h "$(DESTDIR)$(PREFIX)/include/standin/"
 	install -m 0644 faults/*.yaml "$(DESTDIR)$(PREFIX)/share/standin/faults/"
 	install -m 0644 man/*.1 "$(DESTDIR)$(PREFIX)/share/man/man1/"
+	install -m 0644 completions/* "$(DESTDIR)$(PREFIX)/share/standin/completions/"
 
 clean:
 	rm -rf build

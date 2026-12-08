@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * standin_proxy.c - M1 Risk Gate forwarding Resource Manager proxy.
  * Protocol-agnostic: forwards open/read/write/devctl/close to a target device

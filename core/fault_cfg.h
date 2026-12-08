@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * fault_cfg.h - Strict YAML-subset fault configuration parser and trace checker.
  * Portable C11 (zero QNX headers).

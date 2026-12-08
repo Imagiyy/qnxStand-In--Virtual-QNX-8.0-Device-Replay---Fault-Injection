@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * pending.c - Pending request queue for delayed and hung QNX IPC requests.
  *

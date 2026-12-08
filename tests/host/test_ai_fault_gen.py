@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Host tests for tools/ai_fault_gen.py against tests/data/sensor_session.bin."""
 
 import json

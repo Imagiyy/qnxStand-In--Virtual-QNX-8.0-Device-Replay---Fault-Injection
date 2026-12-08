@@ -1,0 +1,46 @@
+#compdef standin standin_host
+# SPDX-License-Identifier: MIT
+
+_standin() {
+    local -a subcmds
+    subcmds=(
+        'record:Proxy a live device and record a trace'
+        'replay:Replay a trace with optional YAML faults'
+        'dump:Inspect a recorded v1 or v2 trace'
+        'test:Run a client against replay and emit reports'
+    )
+    if (( CURRENT == 2 )); then
+        _describe 'command' subcmds
+        return
+    fi
+    case "$words[2]" in
+        record)
+            _arguments '--target[Target device]:path:_files' '--mount[Mount path]:path:_files' \
+                '--out[Output trace]:file:_files' '--timeout-ms[Backend timeout ms]:ms:' \
+                '--crc[Enable CRC32C v2 trace]' '--mode[Octal mode]:mode:' \
+                '--uid[Owner uid]:uid:' '--gid[Group gid]:gid:' \
+                '-v[Verbose]' '-V[Version]' '-h[Help]'
+            ;;
+        replay)
+            _arguments '--trace[Trace file]:file:_files' '--mount[Mount path]:path:_files' \
+                '--faults[Fault YAML]:file:_files' '--check-faults[Validate fault YAML]' \
+                '--stats-out[Stats output]:file:_files' '--eof[EOF policy]:policy:(wrap zero error)' \
+                '--match[Match mode]:mode:(relaxed strict)' '--extra-opens[Extra opens]:mode:(reuse enodev)' \
+                '--on-mismatch[Mismatch reply]:mode:(default enosys einval)' \
+                '--mode[Octal mode]:mode:' '--uid[Owner uid]:uid:' '--gid[Group gid]:gid:' \
+                '-v[Verbose]' '-V[Version]' '-h[Help]'
+            ;;
+        dump)
+            _arguments '--trace[Trace file]:file:_files' '--json[JSONL output]' '-V[Version]' '-h[Help]'
+            ;;
+        test)
+            _arguments '--trace[Trace file]:file:_files' '--faults[Fault YAML]:file:_files' \
+                '--cmd[Client command]:cmd:' '--report[HTML report]:file:_files' \
+                '--json[JSON report]:file:_files' '--junit[JUnit XML report]:file:_files' \
+                '--timeout-s[Watchdog seconds]:sec:' '-v[Verbose]' '-V[Version]' '-h[Help]'
+            ;;
+    esac
+}
+
+_standin "$@"
+

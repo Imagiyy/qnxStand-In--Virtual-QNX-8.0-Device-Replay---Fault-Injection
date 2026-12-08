@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * record.c - QNX 8.0 forwarding Resource Manager and binary trace recorder.
  * Absorbs standin_proxy.c (per-OCB backend fd, thread pool, TimerTimeout)

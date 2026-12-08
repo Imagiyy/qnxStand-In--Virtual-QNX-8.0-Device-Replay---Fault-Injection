@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
 # scripts/watch_deploy.sh - Host-side poll/build/deploy/verify loop for QNX target.
 set -eu
 

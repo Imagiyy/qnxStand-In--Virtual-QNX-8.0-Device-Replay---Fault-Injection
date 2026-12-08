@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * standin_host.c - Host-side utility exposing core/ trace dumper and fault
  * config checker under Linux gcc (ASan + UBSan) for host tools and CI tests.
@@ -9,17 +10,6 @@
 #include "fault_cfg.h"
 #include "standin_version.h"
 #include "trace.h"
-
-static const char *op_str(uint8_t op) {
-    switch (op) {
-    case TRACE_OP_OPEN:   return "OPEN";
-    case TRACE_OP_CLOSE:  return "CLOSE";
-    case TRACE_OP_READ:   return "READ";
-    case TRACE_OP_WRITE:  return "WRITE";
-    case TRACE_OP_DEVCTL: return "DEVCTL";
-    default:              return "UNKNOWN";
-    }
-}
 
 static void print_usage(const char *prog) {
     fprintf(stderr,
@@ -63,55 +53,8 @@ static int cmd_dump(int argc, char **argv) {
         return 2;
     }
 
-    trace_reader_t *r = NULL;
-    trace_header_t hdr;
-    trace_status_t st = trace_reader_open(&r, trace_path, &hdr);
-    if (st != TRACE_OK) {
-        fprintf(stderr, "standin_host dump: failed to open %s (%d)\n",
-                trace_path, (int)st);
-        return 1;
-    }
-
-    if (!json_mode) {
-        printf("trace version=%u endian=%u records=%u wall_start_ns=%llu\n",
-               (unsigned)hdr.version, (unsigned)hdr.endian,
-               hdr.record_count, (unsigned long long)hdr.wall_start_ns);
-    }
-
-    trace_record_t rec;
-    for (;;) {
-        st = trace_reader_next(r, &rec);
-        if (st == TRACE_EOF) {
-            break;
-        }
-        if (st == TRACE_ERR_TRUNCATED) {
-            fprintf(stderr, "standin_host dump: truncated trailing record\n");
-            break;
-        }
-        if (st != TRACE_OK) {
-            fprintf(stderr, "standin_host dump: decode error (%d)\n", (int)st);
-            trace_reader_close(r);
-            return 1;
-        }
-        if (json_mode) {
-            if (trace_dump_json_line(stdout, &rec) != TRACE_OK) {
-                trace_record_free(&rec);
-                trace_reader_close(r);
-                return 1;
-            }
-        } else {
-            printf("#%u %-6s ocb=%u dt_ns=%llu arg=0x%08x ret=%d err=%d "
-                   "in=%u out=%u\n",
-                   rec.seq, op_str(rec.op), rec.ocb_id,
-                   (unsigned long long)rec.t_delta_ns,
-                   rec.flags_or_dcmd, rec.ret, rec.err,
-                   rec.in_len, rec.out_len);
-        }
-        trace_record_free(&rec);
-    }
-
-    trace_reader_close(r);
-    return 0;
+    return trace_cli_dump_file("standin_host dump", trace_path, json_mode,
+                               stdout, stderr);
 }
 
 static int cmd_check_faults(int argc, char **argv) {

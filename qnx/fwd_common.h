@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * fwd_common.h - Shared QNX forwarding helpers for record and standin_proxy.
  */

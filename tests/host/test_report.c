@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * test_report.c - Host unit + golden-file + XSS/escaping + Section-8 tests
  * for core/report.c (ASan + UBSan).

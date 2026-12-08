@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * test_client.c - Deterministic M1/M5 Risk Gate client.
  * Exercises open, SET_CFG/GET_CFG/PING devctls, write calibration, multi-OCB

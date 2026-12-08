@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * sensor_proto.h - Shared protocol contract for the M1 synthetic sensor driver
  * and test client. Never included by the protocol-agnostic Stand-In proxy.

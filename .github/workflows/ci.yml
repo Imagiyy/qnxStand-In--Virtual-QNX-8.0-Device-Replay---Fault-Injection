@@ -56,11 +56,14 @@ jobs:
           ./build/cmake/standin_host --version
       - name: Run CTest (${{ matrix.compiler }})
         run: ctest --test-dir build/cmake --output-on-failure
-      - name: Test CMake install and C++ header compatibility
+      - name: Test CMake install, CPack, and C++ header compatibility
         run: |
           cmake --install build/cmake --prefix build/stage
           test -x build/stage/bin/standin_host
-          test -f build/stage/lib/pkgconfig/standin.pc
+          test -n "$(find build/stage -name standin.pc)"
+          test -n "$(find build/stage -name standinConfig.cmake)"
+          cpack --config build/cmake/CPackConfig.cmake -B build/cpack
+          test -n "$(find build/cpack -name 'standin-*.tar.gz')"
           echo '#include "fault_cfg.h"
           #include "fault_engine.h"
           #include "matcher.h"
@@ -96,3 +99,19 @@ jobs:
               "${src}" core/*.c -o "build/fuzz/${name}"
             "build/fuzz/${name}" -max_total_time=10
           done
+
+  coverage:
+    needs: section8-and-lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install coverage tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build gcovr
+      - name: Build and measure core/ line coverage
+        run: |
+          cmake -B build/cov -G Ninja -DCMAKE_C_FLAGS="--coverage -O0 -g"
+          cmake --build build/cov
+          ctest --test-dir build/cov --output-on-failure
+          gcovr --root . --filter 'core/' --print-summary

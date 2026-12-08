@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * test_pending.c - Host unit tests for qnx/pending.c queue, IDs, and iov shapes.
  */

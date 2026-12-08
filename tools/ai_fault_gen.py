@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
 """Trace-aware fault specification synthesizer for Stand-In (stdlib-only).
 
 Reads JSONL output produced by `standin dump --json`, synthesizes targeted
@@ -445,6 +446,12 @@ def validate_fault_yaml(
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Synthesize targeted fault YAML files from `standin dump --json`."
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version="ai_fault_gen 0.2.0",
     )
     parser.add_argument(
         "--input",

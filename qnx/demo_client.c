@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * demo_client.c - Stand-In M6b naive vs. robust QNX 8.0 sensor client.
  *

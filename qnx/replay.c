@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * replay.c - Single-threaded QNX 8.0 virtual Resource Manager replay engine.
  * Touches matcher state solely from the dispatch thread; never parks requests.
@@ -1111,7 +1112,8 @@ int standin_replay_main(int argc, char **argv) {
     }
     if (strcmp(timing_arg, "none") != 0) {
         fprintf(stderr,
-                "standin replay: note: timing '%s' not applied yet (M5)\n",
+                "standin replay: warning: --timing '%s' is deprecated "
+                "(functional replay ignores timing)\n",
                 timing_arg);
     }
 

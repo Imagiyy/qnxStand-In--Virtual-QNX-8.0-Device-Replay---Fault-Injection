@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * test.c - `standin test` autonomous test orchestrator for QNX 8.0.
  *

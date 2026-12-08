@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
 # Target-side POSIX sh CI verification suite for Stand-In (M7b).
 # Runs on QNX 8.0 target against /tmp/ binaries, traces, and fault specs.
 # Emits one PASS/FAIL line per case and a final summary; no timing output.

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * report.h - Deterministic HTML + JSON test report generator.
  * Portable C11 (zero QNX headers; configured values only, no measured times).

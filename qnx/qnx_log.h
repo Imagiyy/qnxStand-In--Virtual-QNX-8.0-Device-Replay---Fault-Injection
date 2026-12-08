@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * qnx_log.h - Lightweight QNX slog2 wrapper with non-fatal fallback.
  */

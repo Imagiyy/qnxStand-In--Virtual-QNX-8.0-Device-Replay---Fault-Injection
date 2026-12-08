@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * matcher.c - Portable C11 stateful replay matcher (zero QNX headers).
  */

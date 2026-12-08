@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * test_fault_cfg.c - Host tests + deterministic mutation fuzzing for fault_cfg.
  */

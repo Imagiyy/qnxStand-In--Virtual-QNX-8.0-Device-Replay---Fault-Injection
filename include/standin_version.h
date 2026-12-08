@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * standin_version.h - Semantic version constants for Stand-In binaries.
  */

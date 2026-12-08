@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * standin_fault.h - Fault specification types and constants (zero QNX headers).
  */

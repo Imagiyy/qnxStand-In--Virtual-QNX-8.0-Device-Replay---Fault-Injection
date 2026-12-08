@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * test_fault_engine.c - Host unit tests for core/fault_engine.c (ASan + UBSan).
  */

@@ -1,9 +1,11 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * trace.h - Portable C11 binary trace reader, writer, codec, and JSONL dumper.
  */
 #ifndef CORE_TRACE_H
 #define CORE_TRACE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -47,6 +49,11 @@ void           trace_reader_close(trace_reader_t *r);
 
 void           trace_record_free(trace_record_t *rec);
 trace_status_t trace_dump_json_line(FILE *fp, const trace_record_t *rec);
+int            trace_cli_dump_file(const char *prog_label,
+                                   const char *trace_path,
+                                   bool json_mode,
+                                   FILE *out_fp,
+                                   FILE *err_fp);
 
 #ifdef __cplusplus
 }

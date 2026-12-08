@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * standin_trace.h - Binary trace format constants, types, and field semantics.
  * Portable C11 (zero QNX headers).

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * trace.c - Portable C11 binary trace reader, writer, codec, and JSONL dumper.
  */
@@ -499,5 +500,66 @@ trace_status_t trace_dump_json_line(FILE *fp, const trace_record_t *rec) {
     }
     fprintf(fp, "\"}\n");
     return ferror(fp) ? TRACE_ERR_IO : TRACE_OK;
+}
+
+int trace_cli_dump_file(const char *prog_label, const char *trace_path,
+                        bool json_mode, FILE *out_fp, FILE *err_fp) {
+    const char *label = (prog_label != NULL) ? prog_label : "dump";
+    if (trace_path == NULL || out_fp == NULL || err_fp == NULL) {
+        return 2;
+    }
+
+    trace_reader_t *r = NULL;
+    trace_header_t hdr;
+    trace_status_t st = trace_reader_open(&r, trace_path, &hdr);
+    if (st != TRACE_OK) {
+        fprintf(err_fp, "%s: failed to open %s (%d)\n",
+                label, trace_path, (int)st);
+        return 1;
+    }
+
+    if (!json_mode) {
+        fprintf(out_fp, "trace version=%u endian=%u records=%u wall_start_ns=%llu\n",
+                (unsigned)hdr.version, (unsigned)hdr.endian,
+                hdr.record_count, (unsigned long long)hdr.wall_start_ns);
+    }
+
+    trace_record_t rec;
+    for (;;) {
+        st = trace_reader_next(r, &rec);
+        if (st == TRACE_EOF) {
+            break;
+        }
+        if (st == TRACE_ERR_TRUNCATED) {
+            fprintf(err_fp, "%s: warning: truncated trailing record\n", label);
+            break;
+        }
+        if (st != TRACE_OK) {
+            fprintf(err_fp, "%s: decode error (%d)\n", label, (int)st);
+            trace_reader_close(r);
+            return 1;
+        }
+
+        if (json_mode) {
+            st = trace_dump_json_line(out_fp, &rec);
+            if (st != TRACE_OK) {
+                trace_record_free(&rec);
+                trace_reader_close(r);
+                return 1;
+            }
+        } else {
+            fprintf(out_fp,
+                    "#%u %-6s ocb=%u dt_ns=%llu arg=0x%08x ret=%d err=%d "
+                    "in=%u out=%u\n",
+                    rec.seq, op_name(rec.op), rec.ocb_id,
+                    (unsigned long long)rec.t_delta_ns,
+                    rec.flags_or_dcmd, rec.ret, rec.err,
+                    rec.in_len, rec.out_len);
+        }
+        trace_record_free(&rec);
+    }
+
+    trace_reader_close(r);
+    return 0;
 }
 

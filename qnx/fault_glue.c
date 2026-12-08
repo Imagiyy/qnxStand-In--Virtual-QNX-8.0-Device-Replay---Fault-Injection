@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * fault_glue.c - QNX replay fault injection glue.
  * Stage b1: errno and corrupt faults (no request parking yet; delay/hang/vanish

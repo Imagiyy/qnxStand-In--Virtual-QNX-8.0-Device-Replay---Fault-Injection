@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * fault_engine.h - Deterministic fault evaluation and corruption engine.
  * Portable C11 (zero QNX headers; zero wall-clock randomness).

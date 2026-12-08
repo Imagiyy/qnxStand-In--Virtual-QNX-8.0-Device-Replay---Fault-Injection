@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * test_trace.c - Host unit tests for core/trace.c (ASan + UBSan).
  */

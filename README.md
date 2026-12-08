@@ -219,7 +219,7 @@ make qnx           # cross-compiles build/qnx/{standin,sensor_real,standin_proxy
 make secpol        # compiles optional secpol/standin.pol -> build/qnx/standin_secpol.bin
 ```
 
-Host and QNX builds also support CMake (`cmake -B build/cmake -G Ninja && cmake --build build/cmake && ctest --test-dir build/cmake --output-on-failure` on host, or `-DCMAKE_TOOLCHAIN_FILE=cmake/qnx-sdp8.cmake [-DQNX_ARCH=aarch64le]` for QNX) and staged installation of binaries, `libstandin_core.a`, `standin.pc`, C++17-compatible headers, fault YAMLs, and `man/man1/*.1` (`cmake --install` or `make install DESTDIR=/tmp/stage PREFIX=/usr`).
+Host and QNX builds also support CMake (`cmake -B build/cmake -G Ninja && cmake --build build/cmake && ctest --test-dir build/cmake --output-on-failure` on host, or `-DCMAKE_TOOLCHAIN_FILE=cmake/qnx-sdp8.cmake [-DQNX_ARCH=aarch64le]` for QNX), CPack archives (`cpack --config build/cmake/CPackConfig.cmake`), downstream `find_package(standin)` / `pkg-config` (`standin.pc`), and staged installation of binaries, `libstandin_core.a`, C++17-compatible headers, fault YAMLs, `man/man1/*.1`, and bash/zsh completions (`cmake --install` or `make install DESTDIR=/tmp/stage PREFIX=/usr`).
 
 Copy the URL as plain text. If your paste shows `[ ]` or `( )`, delete them and keep only the `https://` address. Run `pwd` and `ls` to confirm you are in `standin-qnx` before running `make`.
 
@@ -530,7 +530,7 @@ backend driver path during `standin record` was **not** verified.
 | `standin --version` / `standin_host --version` | Print version (`-V`) |
 
 All subcommands and `standin_proxy` use `getopt_long()`, default device permissions to `0660`, and drop unneeded root abilities via `procmgr_ability()` after `resmgr_attach()`. Replay flags: `--eof=wrap|zero|error`, `--match=relaxed|strict`, `--extra-opens=reuse|enodev`,
-`--on-mismatch=default|enosys|einval`, `--mode=<octal>` (default `0660`), `--uid=<id>`, `--gid=<id>`, `--check-faults`, `-v`, `-V`. See `man/standin.1` and `man/standin_host.1`.
+`--on-mismatch=default|enosys|einval`, `--mode=<octal>` (default `0660`), `--uid=<id>`, `--gid=<id>`, `--check-faults`, `-v`, `-V` (`--timing` is accepted for compatibility and deprecated). See `man/standin.1`, `man/standin_host.1`, and `completions/`.
 
 ### Fault types (YAML)
 

@@ -8,3 +8,4 @@ Description: Deterministic QNX 8.0 Resource Manager replay and fault-injection c
 Version: @PROJECT_VERSION@
 Libs: -L${libdir} -lstandin_core
 Cflags: -I${includedir}
+

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * test_matcher.c - Host unit tests for core/matcher.c (ASan + UBSan).
  */

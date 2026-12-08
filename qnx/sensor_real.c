@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * sensor_real.c - Deterministic synthetic QNX 8.0 sensor Resource Manager.
  * Target for M1 Risk Gate verification at /dev/sensor_real.

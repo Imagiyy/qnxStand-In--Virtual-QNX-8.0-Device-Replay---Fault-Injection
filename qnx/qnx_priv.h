@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 /*
  * qnx_priv.h - Shared numeric option parsing and procmgr_ability() privilege
  * reduction helpers for QNX Resource Manager daemons.
@@ -50,3 +51,4 @@ static inline void standin_drop_rm_abilities(bool keep_pathspace) {
 }
 
 #endif /* STANDIN_QNX_PRIV_H */
+
