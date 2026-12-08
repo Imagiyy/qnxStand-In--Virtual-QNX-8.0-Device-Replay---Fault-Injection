@@ -13,6 +13,8 @@
 #include <devctl.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <getopt.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -22,7 +24,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/neutrino.h>
+#include <sys/types.h>
 #include <unistd.h>
+
+#include "qnx_priv.h"
+#include "standin_version.h"
 
 typedef struct proxy_ocb proxy_ocb_t;
 #define IOFUNC_OCB_T proxy_ocb_t
@@ -375,30 +381,109 @@ static int proxy_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
 
 static void print_usage(const char *prog) {
     fprintf(stderr,
-            "Usage: %s [--target <path>] [--mount <path>] [--timeout-ms <ms>] [-v]\n",
+            "Usage: %s [--target <path>] [--mount <path>] [--timeout-ms <ms>] "
+            "[--mode <octal>] [--uid <id>] [--gid <id>] [-v] [-V]\n",
             prog);
 }
 
+enum {
+    PROXY_OPT_TARGET = 256,
+    PROXY_OPT_MOUNT,
+    PROXY_OPT_TIMEOUT_MS,
+    PROXY_OPT_MODE,
+    PROXY_OPT_UID,
+    PROXY_OPT_GID
+};
+
 int main(int argc, char **argv) {
     const char *mount_path = PROXY_DEFAULT_MOUNT;
+    mode_t dev_mode = 0660;
+    bool has_uid = false;
+    bool has_gid = false;
+    uid_t dev_uid = 0;
+    gid_t dev_gid = 0;
 
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
-            g_target_path = argv[++i];
-        } else if (strcmp(argv[i], "--mount") == 0 && i + 1 < argc) {
-            mount_path = argv[++i];
-        } else if (strcmp(argv[i], "--timeout-ms") == 0 && i + 1 < argc) {
-            unsigned long ms = strtoul(argv[++i], NULL, 10);
+    static const struct option long_opts[] = {
+        {"target", required_argument, NULL, PROXY_OPT_TARGET},
+        {"mount", required_argument, NULL, PROXY_OPT_MOUNT},
+        {"timeout-ms", required_argument, NULL, PROXY_OPT_TIMEOUT_MS},
+        {"mode", required_argument, NULL, PROXY_OPT_MODE},
+        {"uid", required_argument, NULL, PROXY_OPT_UID},
+        {"gid", required_argument, NULL, PROXY_OPT_GID},
+        {"verbose", no_argument, NULL, 'v'},
+        {"version", no_argument, NULL, 'V'},
+        {"help", no_argument, NULL, 'h'},
+        {NULL, 0, NULL, 0}
+    };
+
+    optind = 1;
+    opterr = 0;
+    int ch = -1;
+    while ((ch = getopt_long(argc, argv, "vVh", long_opts, NULL)) != -1) {
+        switch (ch) {
+        case PROXY_OPT_TARGET:
+            g_target_path = optarg;
+            break;
+        case PROXY_OPT_MOUNT:
+            mount_path = optarg;
+            break;
+        case PROXY_OPT_TIMEOUT_MS: {
+            uint32_t ms = 0U;
+            if (standin_parse_u32_base(optarg, 10, UINT32_MAX, &ms) != 0) {
+                fprintf(stderr, "standin_proxy: invalid --timeout-ms %s\n",
+                        optarg);
+                return 2;
+            }
             g_backend_timeout_ns = (uint64_t)ms * 1000000ULL;
-        } else if (strcmp(argv[i], "-v") == 0) {
+            break;
+        }
+        case PROXY_OPT_MODE: {
+            uint32_t mval = 0U;
+            if (standin_parse_u32_base(optarg, 8, 07777U, &mval) != 0) {
+                fprintf(stderr, "standin_proxy: invalid octal --mode %s\n",
+                        optarg);
+                return 2;
+            }
+            dev_mode = (mode_t)mval;
+            break;
+        }
+        case PROXY_OPT_UID: {
+            uint32_t uval = 0U;
+            if (standin_parse_u32_base(optarg, 10, UINT32_MAX, &uval) != 0) {
+                fprintf(stderr, "standin_proxy: invalid --uid %s\n", optarg);
+                return 2;
+            }
+            dev_uid = (uid_t)uval;
+            has_uid = true;
+            break;
+        }
+        case PROXY_OPT_GID: {
+            uint32_t gval = 0U;
+            if (standin_parse_u32_base(optarg, 10, UINT32_MAX, &gval) != 0) {
+                fprintf(stderr, "standin_proxy: invalid --gid %s\n", optarg);
+                return 2;
+            }
+            dev_gid = (gid_t)gval;
+            has_gid = true;
+            break;
+        }
+        case 'v':
             g_verbose = true;
-        } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            break;
+        case 'V':
+            printf("standin_proxy %s\n", STANDIN_VERSION);
+            return 0;
+        case 'h':
             print_usage(argv[0]);
             return 0;
-        } else {
+        default:
             print_usage(argv[0]);
             return 2;
         }
+    }
+    if (optind < argc) {
+        print_usage(argv[0]);
+        return 2;
     }
 
     if (pthread_key_create(&g_tls_key, free) != 0) {
@@ -452,7 +537,13 @@ int main(int argc, char **argv) {
     mount.funcs = &ocb_funcs;
 
     iofunc_attr_t attr;
-    iofunc_attr_init(&attr, S_IFCHR | 0660, NULL, NULL);
+    iofunc_attr_init(&attr, S_IFCHR | dev_mode, NULL, NULL);
+    if (has_uid) {
+        attr.uid = dev_uid;
+    }
+    if (has_gid) {
+        attr.gid = dev_gid;
+    }
     attr.mount = &mount;
 
     int resmgr_id = resmgr_attach(dpp, &resmgr_attr, mount_path,
@@ -464,6 +555,7 @@ int main(int argc, char **argv) {
         pthread_key_delete(g_tls_key);
         return 1;
     }
+    standin_drop_rm_abilities(false);
 
     thread_pool_attr_t pool_attr;
     memset(&pool_attr, 0, sizeof(pool_attr));

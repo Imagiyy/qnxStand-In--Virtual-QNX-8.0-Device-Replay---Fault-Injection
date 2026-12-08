@@ -13,6 +13,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <getopt.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -28,6 +29,8 @@
 
 #include "fault_cfg.h"
 #include "matcher.h"
+#include "qnx_log.h"
+#include "qnx_priv.h"
 #include "report.h"
 #include "sensor_proto.h"
 #include "standin_version.h"
@@ -62,18 +65,7 @@ static void print_test_usage(void) {
             "[--on-mismatch default|enosys|einval] "
             "[--expect-substr <s>] [--forbid-substr <s>] "
             "[--expect-golden <path>] [--golden-prefix <p>] "
-            "[--timeout-s <N>] [-v]\n");
-}
-
-static const char *opt_val(int argc, char **argv, int *idx, const char *name) {
-    size_t nlen = strlen(name);
-    if (strcmp(argv[*idx], name) == 0 && (*idx + 1) < argc) {
-        return argv[++(*idx)];
-    }
-    if (strncmp(argv[*idx], name, nlen) == 0 && argv[*idx][nlen] == '=') {
-        return argv[*idx] + nlen + 1U;
-    }
-    return NULL;
+            "[--timeout-s <N>] [-v] [-V]\n");
 }
 
 static int read_bounded_file(const char *path, size_t max_bytes,
@@ -293,54 +285,113 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
     static const char *const k_extras[] = {"reuse", "enodev"};
     static const char *const k_mismatches[] = {"default", "enosys", "einval"};
 
-    for (int i = 1; i < argc; i++) {
-        const char *val = NULL;
-        if ((val = opt_val(argc, argv, &i, "--trace")) != NULL) {
-            trace_path = val;
-        } else if ((val = opt_val(argc, argv, &i, "--faults")) != NULL) {
-            faults_path = val;
-        } else if ((val = opt_val(argc, argv, &i, "--cmd")) != NULL) {
-            cmd_str = val;
-        } else if ((val = opt_val(argc, argv, &i, "--report")) != NULL) {
-            report_path = val;
-        } else if ((val = opt_val(argc, argv, &i, "--json")) != NULL) {
-            json_path = val;
-        } else if ((val = opt_val(argc, argv, &i, "--junit")) != NULL) {
-            junit_path = val;
-        } else if ((val = opt_val(argc, argv, &i, "--standin-bin")) != NULL) {
-            if (val[0] == '\0') {
+    enum {
+        TEST_OPT_TRACE = 256,
+        TEST_OPT_FAULTS,
+        TEST_OPT_CMD,
+        TEST_OPT_REPORT,
+        TEST_OPT_JSON,
+        TEST_OPT_JUNIT,
+        TEST_OPT_STANDIN_BIN,
+        TEST_OPT_MOUNT,
+        TEST_OPT_EOF,
+        TEST_OPT_MATCH,
+        TEST_OPT_EXTRA_OPENS,
+        TEST_OPT_ON_MISMATCH,
+        TEST_OPT_EXPECT_SUBSTR,
+        TEST_OPT_FORBID_SUBSTR,
+        TEST_OPT_EXPECT_GOLDEN,
+        TEST_OPT_GOLDEN_PREFIX,
+        TEST_OPT_TIMEOUT_S
+    };
+
+    static const struct option long_opts[] = {
+        {"trace", required_argument, NULL, TEST_OPT_TRACE},
+        {"faults", required_argument, NULL, TEST_OPT_FAULTS},
+        {"cmd", required_argument, NULL, TEST_OPT_CMD},
+        {"report", required_argument, NULL, TEST_OPT_REPORT},
+        {"json", required_argument, NULL, TEST_OPT_JSON},
+        {"junit", required_argument, NULL, TEST_OPT_JUNIT},
+        {"standin-bin", required_argument, NULL, TEST_OPT_STANDIN_BIN},
+        {"mount", required_argument, NULL, TEST_OPT_MOUNT},
+        {"eof", required_argument, NULL, TEST_OPT_EOF},
+        {"match", required_argument, NULL, TEST_OPT_MATCH},
+        {"extra-opens", required_argument, NULL, TEST_OPT_EXTRA_OPENS},
+        {"on-mismatch", required_argument, NULL, TEST_OPT_ON_MISMATCH},
+        {"expect-substr", required_argument, NULL, TEST_OPT_EXPECT_SUBSTR},
+        {"forbid-substr", required_argument, NULL, TEST_OPT_FORBID_SUBSTR},
+        {"expect-golden", required_argument, NULL, TEST_OPT_EXPECT_GOLDEN},
+        {"golden-prefix", required_argument, NULL, TEST_OPT_GOLDEN_PREFIX},
+        {"timeout-s", required_argument, NULL, TEST_OPT_TIMEOUT_S},
+        {"verbose", no_argument, NULL, 'v'},
+        {"version", no_argument, NULL, 'V'},
+        {"help", no_argument, NULL, 'h'},
+        {NULL, 0, NULL, 0}
+    };
+
+    optind = 1;
+    opterr = 0;
+    int ch = -1;
+    while ((ch = getopt_long(argc, argv, "vVh", long_opts, NULL)) != -1) {
+        switch (ch) {
+        case TEST_OPT_TRACE:
+            trace_path = optarg;
+            break;
+        case TEST_OPT_FAULTS:
+            faults_path = optarg;
+            break;
+        case TEST_OPT_CMD:
+            cmd_str = optarg;
+            break;
+        case TEST_OPT_REPORT:
+            report_path = optarg;
+            break;
+        case TEST_OPT_JSON:
+            json_path = optarg;
+            break;
+        case TEST_OPT_JUNIT:
+            junit_path = optarg;
+            break;
+        case TEST_OPT_STANDIN_BIN:
+            if (optarg[0] == '\0') {
                 print_test_usage();
                 return 2;
             }
-            standin_bin = val;
-        } else if ((val = opt_val(argc, argv, &i, "--mount")) != NULL) {
-            mount_path = val;
-        } else if ((val = opt_val(argc, argv, &i, "--eof")) != NULL) {
-            if (!validate_enum_opt(val, k_eofs, 3U)) {
+            standin_bin = optarg;
+            break;
+        case TEST_OPT_MOUNT:
+            mount_path = optarg;
+            break;
+        case TEST_OPT_EOF:
+            if (!validate_enum_opt(optarg, k_eofs, 3U)) {
                 print_test_usage();
                 return 2;
             }
-            eof_opt = val;
-        } else if ((val = opt_val(argc, argv, &i, "--match")) != NULL) {
-            if (!validate_enum_opt(val, k_matches, 2U)) {
+            eof_opt = optarg;
+            break;
+        case TEST_OPT_MATCH:
+            if (!validate_enum_opt(optarg, k_matches, 2U)) {
                 print_test_usage();
                 return 2;
             }
-            match_opt = val;
-        } else if ((val = opt_val(argc, argv, &i, "--extra-opens")) != NULL) {
-            if (!validate_enum_opt(val, k_extras, 2U)) {
+            match_opt = optarg;
+            break;
+        case TEST_OPT_EXTRA_OPENS:
+            if (!validate_enum_opt(optarg, k_extras, 2U)) {
                 print_test_usage();
                 return 2;
             }
-            extra_opens_opt = val;
-        } else if ((val = opt_val(argc, argv, &i, "--on-mismatch")) != NULL) {
-            if (!validate_enum_opt(val, k_mismatches, 3U)) {
+            extra_opens_opt = optarg;
+            break;
+        case TEST_OPT_ON_MISMATCH:
+            if (!validate_enum_opt(optarg, k_mismatches, 3U)) {
                 print_test_usage();
                 return 2;
             }
-            mismatch_opt = val;
-        } else if ((val = opt_val(argc, argv, &i, "--expect-substr")) != NULL) {
-            if (val[0] == '\0') {
+            mismatch_opt = optarg;
+            break;
+        case TEST_OPT_EXPECT_SUBSTR:
+            if (optarg[0] == '\0') {
                 fprintf(stderr, "standin test: empty --expect-substr\n");
                 return 2;
             }
@@ -349,9 +400,10 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
                         (unsigned)REPORT_MAX_CONTRACT_RULES);
                 return 2;
             }
-            contract.expect_substrs[contract.nexpect_substrs++] = val;
-        } else if ((val = opt_val(argc, argv, &i, "--forbid-substr")) != NULL) {
-            if (val[0] == '\0') {
+            contract.expect_substrs[contract.nexpect_substrs++] = optarg;
+            break;
+        case TEST_OPT_FORBID_SUBSTR:
+            if (optarg[0] == '\0') {
                 fprintf(stderr, "standin test: empty --forbid-substr\n");
                 return 2;
             }
@@ -360,44 +412,52 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
                         (unsigned)REPORT_MAX_CONTRACT_RULES);
                 return 2;
             }
-            contract.forbid_substrs[contract.nforbid_substrs++] = val;
-        } else if ((val = opt_val(argc, argv, &i, "--expect-golden")) != NULL) {
-            if (val[0] == '\0' || contract.has_golden) {
+            contract.forbid_substrs[contract.nforbid_substrs++] = optarg;
+            break;
+        case TEST_OPT_EXPECT_GOLDEN:
+            if (optarg[0] == '\0' || contract.has_golden) {
                 fprintf(stderr, "standin test: invalid or duplicate --expect-golden\n");
                 return 2;
             }
             contract.has_golden = true;
-            contract.golden_path = val;
-        } else if ((val = opt_val(argc, argv, &i, "--golden-prefix")) != NULL) {
-            if (val[0] == '\0' || contract.golden_prefix != NULL) {
+            contract.golden_path = optarg;
+            break;
+        case TEST_OPT_GOLDEN_PREFIX:
+            if (optarg[0] == '\0' || contract.golden_prefix != NULL) {
                 fprintf(stderr, "standin test: invalid or duplicate --golden-prefix\n");
                 return 2;
             }
-            contract.golden_prefix = val;
-        } else if ((val = opt_val(argc, argv, &i, "--timeout-s")) != NULL) {
-            char *endp = NULL;
-            errno = 0;
-            unsigned long v = strtoul(val, &endp, 10);
-            if (errno != 0 || endp == val || *endp != '\0' || v == 0UL ||
-                v > 3600UL) {
+            contract.golden_prefix = optarg;
+            break;
+        case TEST_OPT_TIMEOUT_S: {
+            uint32_t tv = 0U;
+            if (standin_parse_u32_base(optarg, 10, 3600U, &tv) != 0 ||
+                tv == 0U) {
                 fprintf(stderr,
                         "standin test: invalid --timeout-s '%s' (1..3600)\n",
-                        val);
+                        optarg);
                 return 2;
             }
-            timeout_s = (uint32_t)v;
-        } else if (strcmp(argv[i], "-v") == 0) {
+            timeout_s = tv;
+            break;
+        }
+        case 'v':
             verbose = true;
-        } else if (strcmp(argv[i], "-V") == 0 || strcmp(argv[i], "--version") == 0) {
+            break;
+        case 'V':
             printf("standin %s\n", STANDIN_VERSION);
             return 0;
-        } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+        case 'h':
             print_test_usage();
             return 0;
-        } else {
+        default:
             print_test_usage();
             return 2;
         }
+    }
+    if (optind < argc) {
+        print_test_usage();
+        return 2;
     }
 
     if (trace_path == NULL || faults_path == NULL || cmd_str == NULL ||
@@ -787,6 +847,11 @@ int standin_test_main(int argc, char **argv, const char *self_prog) {
         report_stats_free(&stats);
         return 2;
     }
+
+    qnx_log_init("standin_test");
+    qnx_log_msg(SLOG2_INFO, "standin test: verdict=%s scenario=%s client_exit=%d",
+                passed ? "PASS" : "FAIL", fcfg.scenario, client_exit_code);
+    qnx_log_shutdown();
 
     printf("standin test: verdict=%s scenario=%s client_exit=%d "
            "requests=%llu mismatches=%llu faults=%llu unblocks=%llu "

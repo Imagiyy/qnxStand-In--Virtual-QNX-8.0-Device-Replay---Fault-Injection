@@ -13,6 +13,8 @@
 #include <devctl.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <getopt.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -23,8 +25,11 @@
 #include <string.h>
 #include <sys/dcmd_all.h>
 #include <sys/neutrino.h>
+#include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "qnx_priv.h"
 
 typedef struct record_ocb record_ocb_t;
 #define IOFUNC_OCB_T record_ocb_t
@@ -536,39 +541,118 @@ static int record_io_devctl(resmgr_context_t *ctp, io_devctl_t *msg,
 static void print_record_usage(void) {
     fprintf(stderr,
             "Usage: standin record --target <path> --mount <path> --out <trace.bin> "
-            "[--timeout-ms <ms>] [--crc] [--mode <octal>] [-v]\n");
+            "[--timeout-ms <ms>] [--crc] [--mode <octal>] [--uid <id>] "
+            "[--gid <id>] [-v] [-V]\n");
 }
+
+enum {
+    REC_OPT_TARGET = 256,
+    REC_OPT_MOUNT,
+    REC_OPT_OUT,
+    REC_OPT_TIMEOUT_MS,
+    REC_OPT_CRC,
+    REC_OPT_MODE,
+    REC_OPT_UID,
+    REC_OPT_GID
+};
 
 int standin_record_main(int argc, char **argv) {
     const char *mount_path = NULL;
     const char *out_path = NULL;
+    bool has_uid = false;
+    bool has_gid = false;
+    uid_t dev_uid = 0;
+    gid_t dev_gid = 0;
 
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--target") == 0 && i + 1 < argc) {
-            g_target_path = argv[++i];
-        } else if (strcmp(argv[i], "--mount") == 0 && i + 1 < argc) {
-            mount_path = argv[++i];
-        } else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
-            out_path = argv[++i];
-        } else if (strcmp(argv[i], "--timeout-ms") == 0 && i + 1 < argc) {
-            unsigned long ms = strtoul(argv[++i], NULL, 10);
+    static const struct option long_opts[] = {
+        {"target", required_argument, NULL, REC_OPT_TARGET},
+        {"mount", required_argument, NULL, REC_OPT_MOUNT},
+        {"out", required_argument, NULL, REC_OPT_OUT},
+        {"timeout-ms", required_argument, NULL, REC_OPT_TIMEOUT_MS},
+        {"crc", no_argument, NULL, REC_OPT_CRC},
+        {"mode", required_argument, NULL, REC_OPT_MODE},
+        {"uid", required_argument, NULL, REC_OPT_UID},
+        {"gid", required_argument, NULL, REC_OPT_GID},
+        {"verbose", no_argument, NULL, 'v'},
+        {"version", no_argument, NULL, 'V'},
+        {"help", no_argument, NULL, 'h'},
+        {NULL, 0, NULL, 0}
+    };
+
+    optind = 1;
+    opterr = 0;
+    int ch = -1;
+    while ((ch = getopt_long(argc, argv, "vVh", long_opts, NULL)) != -1) {
+        switch (ch) {
+        case REC_OPT_TARGET:
+            g_target_path = optarg;
+            break;
+        case REC_OPT_MOUNT:
+            mount_path = optarg;
+            break;
+        case REC_OPT_OUT:
+            out_path = optarg;
+            break;
+        case REC_OPT_TIMEOUT_MS: {
+            uint32_t ms = 0U;
+            if (standin_parse_u32_base(optarg, 10, UINT32_MAX, &ms) != 0) {
+                fprintf(stderr, "standin record: invalid --timeout-ms %s\n",
+                        optarg);
+                return 2;
+            }
             g_backend_timeout_ns = (uint64_t)ms * 1000000ULL;
-        } else if (strcmp(argv[i], "--crc") == 0) {
+            break;
+        }
+        case REC_OPT_CRC:
             g_trace_version = TRACE_VERSION_CRC;
-        } else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
-            g_dev_mode = (mode_t)strtoul(argv[++i], NULL, 8);
-        } else if (strcmp(argv[i], "-v") == 0) {
+            break;
+        case REC_OPT_MODE: {
+            uint32_t mval = 0U;
+            if (standin_parse_u32_base(optarg, 8, 07777U, &mval) != 0) {
+                fprintf(stderr, "standin record: invalid octal --mode %s\n",
+                        optarg);
+                return 2;
+            }
+            g_dev_mode = (mode_t)mval;
+            break;
+        }
+        case REC_OPT_UID: {
+            uint32_t uval = 0U;
+            if (standin_parse_u32_base(optarg, 10, UINT32_MAX, &uval) != 0) {
+                fprintf(stderr, "standin record: invalid --uid %s\n", optarg);
+                return 2;
+            }
+            dev_uid = (uid_t)uval;
+            has_uid = true;
+            break;
+        }
+        case REC_OPT_GID: {
+            uint32_t gval = 0U;
+            if (standin_parse_u32_base(optarg, 10, UINT32_MAX, &gval) != 0) {
+                fprintf(stderr, "standin record: invalid --gid %s\n", optarg);
+                return 2;
+            }
+            dev_gid = (gid_t)gval;
+            has_gid = true;
+            break;
+        }
+        case 'v':
             g_verbose = true;
-        } else if (strcmp(argv[i], "-V") == 0 || strcmp(argv[i], "--version") == 0) {
+            break;
+        case 'V':
             printf("standin %s\n", STANDIN_VERSION);
             return 0;
-        } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+        case 'h':
             print_record_usage();
             return 0;
-        } else {
+        default:
             print_record_usage();
             return 2;
         }
+    }
+    if (optind < argc) {
+        print_record_usage();
+        return 2;
     }
 
     if (g_target_path == NULL || mount_path == NULL || out_path == NULL) {
@@ -647,6 +731,12 @@ int standin_record_main(int argc, char **argv) {
 
     iofunc_attr_t attr;
     iofunc_attr_init(&attr, S_IFCHR | g_dev_mode, NULL, NULL);
+    if (has_uid) {
+        attr.uid = dev_uid;
+    }
+    if (has_gid) {
+        attr.gid = dev_gid;
+    }
     attr.mount = &mount;
 
     int resmgr_id = resmgr_attach(dpp, &resmgr_attr, mount_path,
@@ -659,6 +749,7 @@ int standin_record_main(int argc, char **argv) {
         g_writer = NULL;
         return 1;
     }
+    standin_drop_rm_abilities(false);
 
     thread_pool_attr_t pool_attr;
     memset(&pool_attr, 0, sizeof(pool_attr));

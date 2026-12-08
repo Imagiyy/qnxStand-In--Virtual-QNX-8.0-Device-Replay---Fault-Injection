@@ -29,6 +29,7 @@ typedef struct replay_ocb replay_ocb_t;
 #include "fault_engine.h"
 #include "matcher.h"
 #include "qnx_log.h"
+#include "qnx_priv.h"
 #include "report.h"
 #include "standin_version.h"
 
@@ -817,44 +818,6 @@ static void print_replay_usage(void) {
             "[--mode <octal>] [--uid <id>] [--gid <id>] [-v] [-V]\n");
 }
 
-static int parse_u32_base(const char *s, int base, uint32_t max_val,
-                          uint32_t *out) {
-    if (s == NULL || *s == '\0' || s[0] == '-') {
-        return -1;
-    }
-    errno = 0;
-    char *end = NULL;
-    unsigned long v = strtoul(s, &end, base);
-    if (errno != 0 || end == s || *end != '\0' || v > max_val) {
-        return -1;
-    }
-    *out = (uint32_t)v;
-    return 0;
-}
-
-static void drop_replay_abilities(bool keep_pathspace) {
-    unsigned root_deny = PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY;
-    unsigned nonroot_deny = PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY;
-    /* Keep PATHSPACE when FAULT_ACT_VANISH will re-attach during recovery. */
-    if (!keep_pathspace) {
-        (void)procmgr_ability(0,
-                              root_deny | PROCMGR_AID_PATHSPACE,
-                              nonroot_deny | PROCMGR_AID_PATHSPACE,
-                              PROCMGR_AID_EOL);
-    }
-    (void)procmgr_ability(0,
-                          root_deny | PROCMGR_AID_SETUID,
-                          root_deny | PROCMGR_AID_SETGID,
-                          root_deny | PROCMGR_AID_FORK,
-                          root_deny | PROCMGR_AID_SPAWN,
-                          root_deny | PROCMGR_AID_REBOOT,
-                          root_deny | PROCMGR_AID_IO,
-                          root_deny | PROCMGR_AID_MEM_PHYS,
-                          nonroot_deny | PROCMGR_AID_FORK,
-                          nonroot_deny | PROCMGR_AID_SPAWN,
-                          PROCMGR_AID_EOL);
-}
-
 static void replay_cleanup(int pulse_code, dispatch_context_t *ctp) {
     if (g_ctx.vanish_timer_armed) {
         (void)timer_delete(g_ctx.vanish_timer);
@@ -1042,7 +1005,7 @@ int standin_replay_main(int argc, char **argv) {
             break;
         case OPT_MODE: {
             uint32_t mval = 0U;
-            if (parse_u32_base(optarg, 8, 07777U, &mval) != 0) {
+            if (standin_parse_u32_base(optarg, 8, 07777U, &mval) != 0) {
                 fprintf(stderr, "standin replay: invalid octal --mode %s\n",
                         optarg);
                 return 2;
@@ -1052,7 +1015,7 @@ int standin_replay_main(int argc, char **argv) {
         }
         case OPT_UID: {
             uint32_t uval = 0U;
-            if (parse_u32_base(optarg, 10, UINT32_MAX, &uval) != 0) {
+            if (standin_parse_u32_base(optarg, 10, UINT32_MAX, &uval) != 0) {
                 fprintf(stderr, "standin replay: invalid --uid %s\n", optarg);
                 return 2;
             }
@@ -1062,7 +1025,7 @@ int standin_replay_main(int argc, char **argv) {
         }
         case OPT_GID: {
             uint32_t gval = 0U;
-            if (parse_u32_base(optarg, 10, UINT32_MAX, &gval) != 0) {
+            if (standin_parse_u32_base(optarg, 10, UINT32_MAX, &gval) != 0) {
                 fprintf(stderr, "standin replay: invalid --gid %s\n", optarg);
                 return 2;
             }
@@ -1248,7 +1211,7 @@ int standin_replay_main(int argc, char **argv) {
         return 1;
     }
 
-    drop_replay_abilities(has_vanish_rule);
+    standin_drop_rm_abilities(has_vanish_rule);
 
     dispatch_context_t *ctp = dispatch_context_alloc(g_ctx.dpp);
     if (ctp == NULL) {
