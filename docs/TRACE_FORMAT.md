@@ -53,3 +53,4 @@ Stand-In traces capture Resource Manager I/O operations at the QNX message-passi
 1. On `io_open`, `standin replay` binds the next unused recorded session (`ocb_id`) sequentially; extra opens follow `--extra-opens` (`reuse` or `enodev`).
 2. Each `read`, `write`, or `devctl` consumes the next non-`OPEN`/`CLOSE` record from that session's cursor (ignoring injected `hang`/`errno` retries that do not advance the cursor).
 3. On EOF (`wrap`, `zero`, or `error` -> `ENODATA`) or call/argument mismatch (`--match relaxed|strict`, `--on-mismatch default|enosys|einval`), structured mismatch details are logged via `matcher_format_mismatch_detail()`.
+

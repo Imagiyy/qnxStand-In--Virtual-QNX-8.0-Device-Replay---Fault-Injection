@@ -200,3 +200,4 @@ on -T standin_t /tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faul
 ```
 
 Verified: `standin_t` can attach `/dev/sensor0` but not `/dev/forbidden0` (`Permission denied`), and a denied client type (`standin_denied_t`) receives `EPERM`. Protection of the backend target path during `standin record` is not verified.
+
