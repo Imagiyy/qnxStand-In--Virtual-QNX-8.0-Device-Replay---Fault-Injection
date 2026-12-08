@@ -18,6 +18,10 @@
 #include "standin_fault.h"
 #include "standin_trace.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct fault_req {
     uint8_t  op;
     uint32_t dcmd;
@@ -63,6 +67,10 @@ void fault_engine_apply_corrupt(fault_engine_t *eng,
 
 bool fault_engine_eval_expect(const fault_cfg_t *cfg, int client_exit_code,
                               uint32_t mismatches, uint32_t unblocks);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* CORE_FAULT_ENGINE_H */
 

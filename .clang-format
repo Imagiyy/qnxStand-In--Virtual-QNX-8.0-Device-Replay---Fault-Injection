@@ -1,0 +1,17 @@
+---
+Language: Cpp
+BasedOnStyle: LLVM
+Standard: c11
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 96
+BreakBeforeBraces: Attach
+PointerAlignment: Right
+AlignAfterOpenBracket: Align
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+...

@@ -8,6 +8,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define FAULT_MAX_SCENARIO_LEN 128U
 #define FAULT_MAX_RULES        64U
 
@@ -88,6 +92,10 @@ typedef struct fault_cfg {
     fault_rule_t   rules[FAULT_MAX_RULES];
     size_t         nrules;
 } fault_cfg_t;
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* STANDIN_FAULT_H */
 

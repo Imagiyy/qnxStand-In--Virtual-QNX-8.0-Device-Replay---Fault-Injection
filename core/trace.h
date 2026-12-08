@@ -10,6 +10,10 @@
 
 #include "standin_trace.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct trace_writer trace_writer_t;
 typedef struct trace_reader trace_reader_t;
 
@@ -43,6 +47,10 @@ void           trace_reader_close(trace_reader_t *r);
 
 void           trace_record_free(trace_record_t *rec);
 trace_status_t trace_dump_json_line(FILE *fp, const trace_record_t *rec);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* CORE_TRACE_H */
 

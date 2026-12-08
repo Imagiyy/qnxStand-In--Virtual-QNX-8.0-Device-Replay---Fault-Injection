@@ -1,0 +1,10 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+exec_prefix=${prefix}
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@/standin
+
+Name: standin
+Description: Deterministic QNX 8.0 Resource Manager replay and fault-injection core library
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lstandin_core
+Cflags: -I${includedir}

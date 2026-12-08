@@ -13,6 +13,10 @@
 
 #include "trace.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum matcher_eof_policy {
     MATCH_EOF_WRAP  = 0,
     MATCH_EOF_ZERO  = 1,
@@ -95,6 +99,10 @@ const char *matcher_mismatch_kind_str(matcher_mismatch_kind_t kind);
 void matcher_format_mismatch_detail(const matcher_decision_t *dec,
                                     uint32_t req_arg,
                                     char *buf, size_t cap);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* CORE_MATCHER_H */
 

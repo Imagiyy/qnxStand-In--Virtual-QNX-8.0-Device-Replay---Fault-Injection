@@ -7,6 +7,13 @@
 
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#define STANDIN_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define STANDIN_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+
 #define TRACE_MAGIC               "SINTRC01"
 #define TRACE_MAGIC_LEN           8U
 #define TRACE_VERSION             1U
@@ -19,11 +26,14 @@
 #define TRACE_REC_FIXED_SIZE      41U
 #define TRACE_MAX_PAYLOAD         65536U
 
-_Static_assert(TRACE_MAGIC_LEN == 8U, "TRACE_MAGIC_LEN must be 8");
-_Static_assert(TRACE_HEADER_SIZE == 24U, "TRACE_HEADER_SIZE must be 24");
-_Static_assert(TRACE_HEADER_COUNT_OFFSET == 20U,
-               "TRACE_HEADER_COUNT_OFFSET must be 20");
-_Static_assert(TRACE_REC_FIXED_SIZE == 41U, "TRACE_REC_FIXED_SIZE must be 41");
+STANDIN_STATIC_ASSERT(TRACE_MAGIC_LEN == 8U, "TRACE_MAGIC_LEN must be 8");
+STANDIN_STATIC_ASSERT(TRACE_HEADER_SIZE == 24U, "TRACE_HEADER_SIZE must be 24");
+STANDIN_STATIC_ASSERT(TRACE_HEADER_COUNT_OFFSET == 20U,
+                      "TRACE_HEADER_COUNT_OFFSET must be 20");
+STANDIN_STATIC_ASSERT(TRACE_REC_FIXED_SIZE == 41U,
+                      "TRACE_REC_FIXED_SIZE must be 41");
+
+#undef STANDIN_STATIC_ASSERT
 
 typedef enum trace_op {
     TRACE_OP_OPEN   = 1,
@@ -80,6 +90,10 @@ typedef struct trace_record {
     uint8_t *in;
     uint8_t *out;
 } trace_record_t;
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* STANDIN_TRACE_H */
 

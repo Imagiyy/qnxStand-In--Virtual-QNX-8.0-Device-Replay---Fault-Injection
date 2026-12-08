@@ -13,6 +13,10 @@
 #include "standin_fault.h"
 #include "standin_trace.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct report_event {
     uint32_t       seq;
     uint32_t       ocb_id;
@@ -159,6 +163,10 @@ bool report_evaluate_contract(const report_contract_t *c,
                               bool stdout_overflowed,
                               char *reason_buf,
                               size_t reason_cap);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* CORE_REPORT_H */
 
