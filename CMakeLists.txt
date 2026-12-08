@@ -78,11 +78,11 @@ else()
 
         find_package(Python3 COMPONENTS Interpreter)
         if(Python3_Interpreter_FOUND)
-            add_test(NAME test_ai_fault_gen
+            add_test(NAME test_fault_synth
                 COMMAND "${Python3_EXECUTABLE}"
-                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/host/test_ai_fault_gen.py"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/host/test_fault_synth.py"
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-            set_tests_properties(test_ai_fault_gen PROPERTIES
+            set_tests_properties(test_fault_synth PROPERTIES
                 ENVIRONMENT "STANDIN_HOST_BIN=$<TARGET_FILE:standin_host>")
         endif()
     endif()

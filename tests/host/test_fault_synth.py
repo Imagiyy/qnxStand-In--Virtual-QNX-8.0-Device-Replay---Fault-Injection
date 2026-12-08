@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Host tests for tools/ai_fault_gen.py against tests/data/sensor_session.bin."""
+"""Host tests for tools/fault_synth.py against tests/data/sensor_session.bin."""
 
 import json
 import os
@@ -15,7 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 HOST_BIN = Path(
     os.environ.get("STANDIN_HOST_BIN", str(REPO_ROOT / "build" / "host" / "standin_host"))
 )
-SYNTH_SCRIPT = REPO_ROOT / "tools" / "ai_fault_gen.py"
+SYNTH_SCRIPT = REPO_ROOT / "tools" / "fault_synth.py"
 SAMPLE_TRACE = REPO_ROOT / "tests" / "data" / "sensor_session.bin"
 
 
@@ -122,7 +122,7 @@ class TestFaultSynthesis(unittest.TestCase):
         import sys
 
         sys.path.insert(0, str(SYNTH_SCRIPT.parent))
-        import ai_fault_gen  # type: ignore
+        import fault_synth  # type: ignore
 
         bad_yaml = self.tmp_dir / "bad.yaml"
         bad_yaml.write_text(
@@ -131,7 +131,7 @@ class TestFaultSynthesis(unittest.TestCase):
             encoding="utf-8",
         )
         with self.assertRaises(RuntimeError) as ctx:
-            ai_fault_gen.validate_fault_yaml(
+            fault_synth.validate_fault_yaml(
                 str(HOST_BIN), "host", str(SAMPLE_TRACE), bad_yaml
             )
         self.assertIn("warning", str(ctx.exception).lower())
@@ -146,10 +146,10 @@ class TestFaultSynthesis(unittest.TestCase):
         import sys
 
         sys.path.insert(0, str(SYNTH_SCRIPT.parent))
-        import ai_fault_gen  # type: ignore
+        import fault_synth  # type: ignore
 
-        parsed = ai_fault_gen.parse_jsonl_records("\n".join(recs))
-        cands = dict(ai_fault_gen.synthesize_deterministic(parsed, seed=7))
+        parsed = fault_synth.parse_jsonl_records("\n".join(recs))
+        cands = dict(fault_synth.synthesize_deterministic(parsed, seed=7))
         self.assertEqual(len(cands), 4)
         self.assertIn("offset: 8", cands["02_bitflip_nonzero.yaml"])
         self.assertIn("from: 1, count: 2", cands["03_eagain_burst.yaml"])

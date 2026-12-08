@@ -451,7 +451,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "-V",
         "--version",
         action="version",
-        version="ai_fault_gen 0.2.0",
+        version="fault_synth 0.2.0",
     )
     parser.add_argument(
         "--input",
@@ -488,7 +488,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--llm",
         action="store_true",
-        help="Use external LLM synthesizer (--llm-url or STANDIN_LLM_URL); labels output as AI.",
+        help="Optional LLM mode (experimental, untested): external synthesizer via --llm-url or STANDIN_LLM_URL.",
     )
     parser.add_argument(
         "--llm-url",

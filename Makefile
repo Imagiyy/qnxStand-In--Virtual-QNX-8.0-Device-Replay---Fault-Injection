@@ -29,7 +29,7 @@ SSH_HOST     := $(patsubst [%],%,$(QNX_IP))
 SCP_HOST     := $(if $(filter [%],$(QNX_IP)),$(QNX_IP),$(if $(findstring :,$(QNX_IP)),[$(QNX_IP)],$(QNX_IP)))
 QNX_DEST_DIR := $(patsubst %/,%,$(QNX_DEST))
 
-.PHONY: all host test-host section8-check secpol qnx deploy install clean
+.PHONY: all host test-host section8-check secpol qnx deploy demo install clean
 
 all: host
 
@@ -73,8 +73,8 @@ test-host: section8-check host $(HOST_BINS)
 			$$t || exit 1; \
 		done; \
 	fi
-	@echo "[test-host] running tests/host/test_ai_fault_gen.py"
-	python3 tests/host/test_ai_fault_gen.py
+	@echo "[test-host] running tests/host/test_fault_synth.py"
+	python3 tests/host/test_fault_synth.py
 
 $(BUILD_QNX)/standin: qnx/main.c qnx/record.c qnx/replay.c qnx/test.c qnx/fault_glue.c qnx/pending.c \
                      qnx/fwd_common.h qnx/qnx_log.h \
@@ -111,8 +111,11 @@ deploy: qnx
 		exit 2; \
 	fi
 	ssh -p $(QNX_PORT) $(QNX_USER)@$(SSH_HOST) "mkdir -p $(QNX_DEST_DIR)/faults $(QNX_DEST_DIR)/synth_faults"
-	scp -O -P $(QNX_PORT) $(QNX_BINS) tests/data/sensor_session.bin tests/run_ci_suite.sh $(QNX_USER)@$(SCP_HOST):$(QNX_DEST_DIR)/
+	scp -O -P $(QNX_PORT) $(QNX_BINS) tests/data/sensor_session.bin tests/run_ci_suite.sh tests/quickstart.sh $(QNX_USER)@$(SCP_HOST):$(QNX_DEST_DIR)/
 	scp -O -P $(QNX_PORT) faults/*.yaml $(QNX_USER)@$(SCP_HOST):$(QNX_DEST_DIR)/faults/
+
+demo: deploy
+	ssh -p $(QNX_PORT) $(QNX_USER)@$(SSH_HOST) "chmod +x $(QNX_DEST_DIR)/quickstart.sh && sh $(QNX_DEST_DIR)/quickstart.sh"
 
 install: host
 	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(PREFIX)/include/standin" "$(DESTDIR)$(PREFIX)/share/standin/faults" "$(DESTDIR)$(PREFIX)/share/man/man1" "$(DESTDIR)$(PREFIX)/share/standin/completions"

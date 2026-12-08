@@ -1,6 +1,15 @@
 # Virtualize and Fault-Test Your First QNX 8.0 Driver Without Hardware
 
-This step-by-step codelab walks through building **Stand-In**, recording a real QNX 8.0 Resource Manager session (`sensor_real`), killing the driver, replaying deterministically with fault injection (`standin test`), generating heuristic trace-aware fault scenarios, running the target CI suite, and testing optional runtime `secpol` isolation.
+This step-by-step codelab walks through building **Stand-In**, recording a real QNX 8.0 Resource Manager session (`sensor_real`), killing the driver, replaying deterministically with fault injection (`standin test`), synthesizing trace-aware fault scenarios ([fault_synth.py](../tools/fault_synth.py)), running the target CI suite, and testing optional runtime `secpol` isolation. For a full OS/VM environment setup reference, see [docs/SETUP.md](../docs/SETUP.md); for binary framing details, see [docs/TRACE_FORMAT.md](../docs/TRACE_FORMAT.md).
+
+### Learning Goals & Checkpoints
+By completing Steps 1–11, you will:
+- [ ] **Checkpoint 1 (Steps 1–2):** Cross-compile QNX binaries and observe live `sensor_real` samples (`seq=0..5`, `status=PASS`).
+- [ ] **Checkpoint 2 (Steps 3–4):** Interpose `standin record`, kill the driver, and prove zero sample diff against offline `standin replay`.
+- [ ] **Checkpoint 3 (Steps 5–6):** Reproduce a `hang` deadlock on `--naive` (`FAIL`, `drained=1`), verify `EINTR` unblock recovery on `--robust` (`PASS`, `unblocks=1`), and synthesize checked YAML rules with `tools/fault_synth.py`.
+- [ ] **Checkpoint 4 (Steps 7–11):** Run all 53 CI checks (`passed=53 failed=0`), test output contracts, uncooperative hangs (`--isolated`), stock `devc-ser8250` serial faults, and optional `secpol` confinement.
+
+*(Shortcut: run `make demo QNX_IP="${TARGET_HOST}"` on `[HOST]` to execute Steps 1–4 automatically via [tests/quickstart.sh](../tests/quickstart.sh).)*
 
 > [!NOTE]
 > **Section 4.6(i) Scope:** All outputs below are **functional only** (`PASS`/`FAIL`, sample counts, error codes, and `pidin` cleanliness). No timings or performance metrics are measured; millisecond values in CLI flags and YAML rules are configured timeouts or fault parameters.
@@ -320,19 +329,19 @@ Because `standin test` stops `standin replay` before reaping the client on watch
 
 ---
 
-## Step 6: Generate Fault Scenarios with [ai_fault_gen.py](../tools/ai_fault_gen.py) (Heuristic)
+## Step 6: Generate Fault Scenarios with [fault_synth.py](../tools/fault_synth.py) (Heuristic)
 
-On your Linux host, build the portable host CLI (`standin_host`), dump [sensor_session.bin](../tests/data/sensor_session.bin) to JSONL, run `tools/ai_fault_gen.py`, and copy the generated specs to `/tmp/synth_faults/` on QEMU.
+On your Linux host, build the portable host CLI (`standin_host`), dump [sensor_session.bin](../tests/data/sensor_session.bin) to JSONL, run `tools/fault_synth.py`, and copy the generated specs to `/tmp/synth_faults/` on QEMU.
 
 > [!NOTE]
-> In its default mode, `tools/ai_fault_gen.py` is **deterministic, rule-based heuristic trace analysis** labeled `"trace-aware fault synthesis"` — **not AI**. Every candidate YAML is validated with `--check-faults` before being accepted. `"AI (--llm)"` mode is used only when `--llm` is explicitly supplied with `--llm-url` or `STANDIN_LLM_URL`.
+> In its default mode, `tools/fault_synth.py` is **deterministic, rule-based heuristic trace analysis** labeled `"trace-aware fault synthesis"` — **not AI**. Every candidate YAML is validated with `--check-faults` before being accepted. Optional `--llm` mode is **experimental and untested** against a live endpoint.
 
 **Command:**
 
 ```sh
 make host
 ./build/host/standin_host dump --trace tests/data/sensor_session.bin --json > /tmp/session.jsonl
-python3 tools/ai_fault_gen.py \
+python3 tools/fault_synth.py \
   --input /tmp/session.jsonl \
   --trace tests/data/sensor_session.bin \
   --out-dir /tmp/synth_faults
@@ -369,13 +378,13 @@ scp -O /tmp/synth_faults/*.yaml "root@${SCP_HOST}:/tmp/synth_faults/"
 
 **If this fails:**
 - Validator not found: build `build/host/standin_host` first via `make host` (or pass `--validator /path/to/standin_host`).
-- Zero files written if validation fails: `ai_fault_gen.py` validates temp files and aborts before writing if any rule is unreachable (`warnings != 0`). Ensure `--trace` matches the trace dumped into `--input`.
+- Zero files written if validation fails: `fault_synth.py` validates temp files and aborts before writing if any rule is unreachable (`warnings != 0`). Ensure `--trace` matches the trace dumped into `--input`.
 
 ---
 
 ## Step 7: Run the Full Target CI Suite ([run_ci_suite.sh](../tests/run_ci_suite.sh))
 
-Ensure both **Step 1** (`make deploy`) and **Step 6** (`tools/ai_fault_gen.py` + `scp` to `/tmp/synth_faults/`) have been run first — all four synthesized YAML scenarios record `FAIL` if missing. Execute the POSIX `sh` target verification suite. It runs `slay -f` cleanup, executes every `standin test` case, the `devc-ser8250` serial record/replay check, and `--check-faults` on every YAML file, verifies zero leftover processes and zero unexpected `REPLY`-blocked threads via `pidin` after each case, and writes HTML/JSON reports under `/tmp/ci_reports/`.
+Ensure both **Step 1** (`make deploy`) and **Step 6** (`tools/fault_synth.py` + `scp` to `/tmp/synth_faults/`) have been run first — all four synthesized YAML scenarios record `FAIL` if missing. Execute the POSIX `sh` target verification suite. It runs `slay -f` cleanup, executes every `standin test` case, the `devc-ser8250` serial record/replay check, and `--check-faults` on every YAML file, verifies zero leftover processes and zero unexpected `REPLY`-blocked threads via `pidin` after each case, and writes HTML/JSON reports under `/tmp/ci_reports/`.
 
 **Command:**
 

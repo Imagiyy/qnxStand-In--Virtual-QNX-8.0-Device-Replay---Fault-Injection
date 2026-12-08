@@ -19,8 +19,8 @@ jobs:
         run: make section8-check
       - name: Shell script syntax and ShellCheck
         run: |
-          sh -n tests/run_ci_suite.sh scripts/watch_deploy.sh
-          shellcheck -S error tests/run_ci_suite.sh scripts/watch_deploy.sh
+          sh -n tests/run_ci_suite.sh tests/quickstart.sh scripts/watch_deploy.sh
+          shellcheck -S error tests/run_ci_suite.sh tests/quickstart.sh scripts/watch_deploy.sh
       - name: Cppcheck static analysis
         run: |
           cppcheck --error-exitcode=1 --enable=warning,portability --std=c11 \
@@ -28,9 +28,9 @@ jobs:
       - name: Python bytecode, lint, and type checks
         run: |
           python3 -m pip install --quiet ruff mypy
-          python3 -m py_compile tools/ai_fault_gen.py tests/host/test_ai_fault_gen.py
-          ruff check tools/ai_fault_gen.py tests/host/test_ai_fault_gen.py
-          mypy --ignore-missing-imports tools/ai_fault_gen.py tests/host/test_ai_fault_gen.py
+          python3 -m py_compile tools/fault_synth.py tests/host/test_fault_synth.py
+          ruff check tools/fault_synth.py tests/host/test_fault_synth.py
+          mypy --ignore-missing-imports tools/fault_synth.py tests/host/test_fault_synth.py
 
   build-and-test:
     needs: section8-and-lint
