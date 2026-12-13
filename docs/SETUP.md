@@ -1,12 +1,10 @@
 # Stand-In Target & Host Setup Guide
 
-Detailed setup instructions for Linux (`Fedora 44 x86_64`) and Windows (`Windows 10/11 x86_64`), QNX SDP 8.0 VM creation, deployment, and optional runtime `secpol` isolation.
+Detailed setup instructions for **Fedora**, **Ubuntu** (`22.04`/`24.04`), and **Windows** (`10/11 x86_64`), QNX SDP 8.0 VM creation, deployment, and optional runtime `secpol` isolation.
 
-**Pinned environment tested on Linux:**
-- Host OS: Fedora 44 (`x86_64`)
-- Toolchain: QNX SDP 8.0 (`qcc 12.2.0`, targets `gcc_ntox86_64` and `gcc_ntoaarch64le`)
-- Emulator: QEMU emulator version `10.2.2` (`qemu-10.2.2-1.fc44`)
-- Build / Host Tools: `gcc` 16, `cmake` 4.3, `ninja`, `make`, `python3` (stdlib-only)
+**Pinned environment tested on Fedora (`53/53` target CI) and Ubuntu (`ubuntu-24.04` Host CI):**
+- Linux Target Host Tested: Fedora 44 (`x86_64`), QEMU `10.2.2`, QNX SDP 8.0 (`qcc 12.2.0`, `x86_64` & `aarch64le`), `cmake` `4.3`
+- Host CI Runner Tested: Ubuntu `24.04 LTS` (`gcc` & `clang` ASan/UBSan, CMake, CTest, CPack, `cppcheck`, `shellcheck`, `ruff`, `mypy`, `clang-tidy`, libFuzzer, `gcovr`)
 
 ---
 
@@ -25,13 +23,26 @@ You use two terminals on your host laptop:
 
 ---
 
-## Option 1: Linux Host (`x86_64` — Fedora 44)
+## Option 1: Linux Host (`x86_64` — Fedora & Ubuntu)
 
 ### 1. Prerequisites & Environment
 
-Install `git`, `make`, `gcc`, `cmake`, `ninja-build`, `python3`, `openssh-clients`, `qemu-system-x86_64`, and `bridge-utils` (`brctl`), plus QNX SDP 8.0 at `~/qnx800` (with `sudo` rights for QEMU bridge networking).
+Install host build, QEMU, and networking packages for your distro, plus QNX SDP 8.0 at `~/qnx800`:
 
-Verify `qcc` in Terminal 1 (`bash`):
+**Fedora:**
+
+```sh
+sudo dnf install -y git make gcc cmake ninja-build python3 openssh-clients qemu-system-x86 bridge-utils
+```
+
+**Ubuntu (`22.04` / `24.04`):**
+
+```sh
+sudo apt-get update
+sudo apt-get install -y git make gcc cmake ninja-build python3 openssh-client qemu-system-x86 bridge-utils
+```
+
+Switch Terminal 1 to `bash` first if your default shell is `zsh`, then verify `qcc`:
 
 ```sh
 . ~/qnx800/qnxsdp-env.sh
@@ -51,6 +62,8 @@ mkqnximage --type=qemu --arch=x86_64 --ssh-ident="$HOME/.ssh/id_ed25519.pub" --b
 
 Boot the VM in Terminal 1 (**leave Terminal 1 open**; `Ctrl-A` then `X` shuts down QEMU):
 
+**Method A: Bridged QEMU (`mkqnximage --run`, requires `br0` or `virbr0` + `sudo` / `qemu-bridge-helper`):**
+
 ```sh
 . ~/qnx800/qnxsdp-env.sh
 cd ~/qnx_target
@@ -65,11 +78,27 @@ ifconfig
 
 Note either:
 - An IPv4 address on `vtnet0` (`169.254.x.x` or DHCP), **or**
-- An IPv6 link-local `fe80::...` address (replace `%vtnet0` with your host bridge name such as `%br0`).
+- An IPv6 link-local `fe80::...` address (replace `%vtnet0` with your host bridge name such as `%br0` or `%virbr0`).
+
+**Method B: User-mode loopback QEMU (works cleanly on Ubuntu or Fedora with no `br0`/`virbr0` or `sudo` needed):**
+
+```sh
+cd ~/qnx_target
+qemu-system-x86_64 -enable-kvm -smp 2 -cpu host -m 1G \
+  -drive file=output/disk-qemu.vmdk,if=ide,id=drv0 -kernel output/ifs.bin \
+  -nographic -serial mon:stdio \
+  -object rng-builtin,id=rng0 -device virtio-rng-pci,rng=rng0 \
+  -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 \
+  -device virtio-net-pci,netdev=net0
+```
+
+*(If `/dev/kvm` is unavailable inside a VM/container, omit `-enable-kvm` and change `-cpu host` to `-cpu max`.)*
 
 ### 3. Connect from Terminal 2
 
 In Terminal 2 (`bash`):
+
+**If you used Method A (bridged `mkqnximage --run`):**
 
 ```sh
 ip link | grep -E 'br0|virbr0'
@@ -79,6 +108,14 @@ ssh "root@${TARGET_HOST}" "uname -a"
 ```
 
 If using IPv4 AutoIP (`169.254.x.x`), add a host route first (`sudo ip route replace 169.254.100.82/32 dev br0`).
+
+**If you used Method B (user-mode loopback):**
+
+```sh
+TARGET_HOST="127.0.0.1"
+SCP_HOST="127.0.0.1"
+ssh -p 2222 "root@${TARGET_HOST}" "uname -a"
+```
 
 ### 4. Clone, Build, Synthesize & Deploy
 
@@ -96,8 +133,13 @@ make secpol
 python3 tools/fault_synth.py --input /tmp/session.jsonl \
   --trace tests/data/sensor_session.bin --out-dir /tmp/synth_faults
 
+# Method A (bridged, port 22):
 make deploy QNX_IP="${TARGET_HOST}"
 scp -O /tmp/synth_faults/*.yaml "root@${SCP_HOST}:/tmp/synth_faults/"
+
+# Or Method B (loopback, port 2222):
+# make deploy QNX_IP=127.0.0.1 QNX_PORT=2222
+# scp -O -P 2222 /tmp/synth_faults/*.yaml root@127.0.0.1:/tmp/synth_faults/
 ```
 
 ---
@@ -170,6 +212,10 @@ ssh -n -p %QNX_PORT% root@127.0.0.1 "/tmp/standin dump --trace /tmp/sensor_sessi
 python -c "open('build/qnx_validator.bat','w',newline='\r\n').write('@echo off\nsetlocal\nset \x22YAML=\x22\n:loop\nif \x22\x25~1\x22==\x22\x22 goto run\nif /i \x22\x25~1\x22==\x22--faults\x22 set \x22YAML=\x25~2\x22\nif /i \x22\x25~x1\x22==\x22.yaml\x22 set \x22YAML=\x25~1\x22\nshift\ngoto loop\n:run\nif \x22\x25YAML\x25\x22==\x22\x22 exit /b 1\nscp -q -O -P 2222 \x22\x25YAML\x25\x22 root@127.0.0.1:/tmp/_val.yaml || exit /b 1\nssh -n -p 2222 root@127.0.0.1 \x22/tmp/standin replay --trace /tmp/sensor_session.bin --mount /dev/sensor0 --faults /tmp/_val.yaml --check-faults\x22\n')"
 python tools/fault_synth.py --input build\session.jsonl --trace tests/data/sensor_session.bin --out-dir build\synth_faults --validator build\qnx_validator.bat --validator-mode replay
 scp -O -P %QNX_PORT% build/synth_faults/*.yaml root@127.0.0.1:/tmp/synth_faults/
+
+REM Run the 1-command demo or the full target suite:
+ssh -n -p %QNX_PORT% root@127.0.0.1 "sh /tmp/quickstart.sh"
+ssh -n -p %QNX_PORT% root@127.0.0.1 "sh /tmp/run_ci_suite.sh"
 ```
 
 ---

@@ -9,7 +9,7 @@
 [![Version](https://img.shields.io/badge/Version-0.2.0-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Target CI: 53/53 Linux](https://img.shields.io/badge/Target%20CI-53%2F53%20(Linux)-brightgreen.svg)](#step-3-run-the-full-53-case-ci-suite)
-[![Host CI](https://img.shields.io/badge/Host%20CI-GitHub%20Actions-brightgreen.svg)](.github/workflows/ci.yml)
+[![Host CI (Ubuntu 24.04)](https://img.shields.io/badge/Host%20CI-Ubuntu%2024.04-brightgreen.svg)](.github/workflows/ci.yml)
 
 > **License Note (QNX Non-Commercial License, Section 4.6(i)):** Stand-In reports functional outcomes only (`PASS`/`FAIL`, sample counts, error codes, `pidin` state). Trace header timestamps (`wall_start_ns`, `t_delta_ns`) and `--timeout-s` / `delay_ms` / `recover_after_ms` values are metadata and configured parameters, never measured timings.
 
@@ -77,9 +77,13 @@ In QNX Neutrino, a **Resource Manager (`RM`)** is a user-space server handling P
 
 ## Quickstart (3 Steps)
 
-*Assumes you have booted a QNX 8.0 QEMU VM and set `TARGET_HOST`. First-time Linux/Windows VM & `secpol` setup lives in **[docs/SETUP.md](docs/SETUP.md)**.*
+**Before you start:** You need **QNX SDP 8.0** (`~/qnx800` on Linux, `C:\qnx800` on Windows) and QEMU (`x86_64`).
+- **First-time VM & package setup (Fedora, Ubuntu, Windows):** Install host packages, build/boot your QNX 8.0 QEMU VM, and verify `ssh` using **[docs/SETUP.md](docs/SETUP.md)** (`Option 1` for **Fedora / Ubuntu**, `Option 2` for **Windows**).
+- Make sure your QEMU VM is running and `TARGET_HOST` is set on Linux (or `127.0.0.1:2222` for user-mode QEMU on Linux/Windows) before Step 2.
 
-### Step 1: Clone and build on Linux (`bash`)
+### Step 1: Clone and build
+
+**Fedora / Ubuntu (`bash` — switch out of `zsh`/`sh` first if needed):**
 
 ```sh
 git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
@@ -88,28 +92,75 @@ cd standin-qnx
 make test-host qnx secpol
 ```
 
-For CMake, CTest, CPack tarballs, `find_package(standin)`, `aarch64le`, `pkg-config`, and `make install`, see **[docs/BUILDING.md](docs/BUILDING.md)**.
+**Windows (`cmd.exe` — not PowerShell):**
 
-### Step 2: Run the 1-command target demo (`make demo`)
+```bat
+call C:\qnx800\qnxsdp-env.bat
+git clone -c core.autocrlf=input https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
+cd /d standin-qnx
+make qnx secpol
+```
 
-Deploys QNX binaries, `sensor_session.bin`, `faults/*.yaml`, and [tests/quickstart.sh](tests/quickstart.sh), then runs Steps 1–4 end-to-end on your VM:
+*(Note: `make test-host` compiles host ASan/UBSan checks with Linux `gcc`; on Windows, run `make qnx secpol` natively or use WSL2 Ubuntu for `make test-host`.)* For CMake, CTest, CPack tarballs, `find_package(standin)`, `aarch64le`, `pkg-config`, and `make install`, see **[docs/BUILDING.md](docs/BUILDING.md)**.
+
+### Step 2: Run the 1-command target demo (`tests/quickstart.sh`)
+
+Deploys QNX binaries, `sensor_session.bin`, `faults/*.yaml`, and [tests/quickstart.sh](tests/quickstart.sh), then runs the live record, dump, offline replay, and fault demo on your VM:
 
 ```sh
+# Fedora / Ubuntu (bridged QEMU via mkqnximage --run):
 make demo QNX_IP="${TARGET_HOST}"
+
+# Fedora / Ubuntu (user-mode QEMU loopback, no bridge or sudo needed):
+make demo QNX_IP=127.0.0.1 QNX_PORT=2222
 ```
+
+<details>
+<summary>Windows (<code>cmd.exe</code>) equivalent for Step 2 (<code>127.0.0.1:2222</code>)</summary>
+
+```bat
+set QNX_PORT=2222
+ssh -n -p %QNX_PORT% root@127.0.0.1 "mkdir -p /tmp/faults /tmp/synth_faults"
+scp -O -P %QNX_PORT% build/qnx/standin build/qnx/sensor_real build/qnx/standin_proxy build/qnx/test_client build/qnx/demo_client tests/data/sensor_session.bin tests/run_ci_suite.sh tests/quickstart.sh root@127.0.0.1:/tmp/
+scp -O -P %QNX_PORT% faults/*.yaml root@127.0.0.1:/tmp/faults/
+ssh -n -p %QNX_PORT% root@127.0.0.1 "chmod +x /tmp/standin /tmp/sensor_real /tmp/standin_proxy /tmp/test_client /tmp/demo_client /tmp/run_ci_suite.sh /tmp/quickstart.sh && sh /tmp/quickstart.sh"
+```
+
+</details>
 
 Expect `seq=0`..`seq=5` (`status=PASS`) from `/dev/sensor_real`, decoded `OPEN`/`READ`/`CLOSE` records from `standin dump`, `IDENTICAL` sample diff against offline `replay`, `naive_rc=1`, and `robust_rc=0`.
 
 ### Step 3: Run the full 53-case CI suite
 
-Requires `./build/host/standin_host` (built in Step 1) and `python3` on Linux *(for Windows without WSL/Linux `standin_host`, see the QNX validator command in [docs/SETUP.md](docs/SETUP.md#option-2-windows-host-windows-1011-x86_64--local-port-forwarding))*:
+On **Fedora / Ubuntu** (requires `./build/host/standin_host` from Step 1 and `python3`; pass `-P 2222` / `-p 2222` if using loopback `127.0.0.1`):
 
 ```sh
 ./build/host/standin_host dump --trace tests/data/sensor_session.bin --json > /tmp/session.jsonl
 python3 tools/fault_synth.py --input /tmp/session.jsonl --trace tests/data/sensor_session.bin --out-dir /tmp/synth_faults
+
+# Bridged VM (port 22):
 scp -O /tmp/synth_faults/*.yaml "root@${SCP_HOST}:/tmp/synth_faults/"
 ssh "root@${TARGET_HOST}" "sh /tmp/run_ci_suite.sh"
+
+# Or user-mode loopback VM (port 2222):
+# scp -O -P 2222 /tmp/synth_faults/*.yaml root@127.0.0.1:/tmp/synth_faults/
+# ssh -p 2222 root@127.0.0.1 "sh /tmp/run_ci_suite.sh"
 ```
+
+<details>
+<summary>Windows (<code>cmd.exe</code>) equivalent for Step 3 (uses on-target <code>/tmp/standin</code> validator)</summary>
+
+Create `build\qnx_validator.bat` once using the [helper in docs/SETUP.md](docs/SETUP.md#3-clone-build-synthesize--deploy-cmdexe), then run:
+
+```bat
+if not exist build\synth_faults mkdir build\synth_faults
+ssh -n -p 2222 root@127.0.0.1 "/tmp/standin dump --trace /tmp/sensor_session.bin --json" > build\session.jsonl
+python tools/fault_synth.py --input build\session.jsonl --trace tests/data/sensor_session.bin --out-dir build\synth_faults --validator build\qnx_validator.bat --validator-mode replay
+scp -O -P 2222 build/synth_faults/*.yaml root@127.0.0.1:/tmp/synth_faults/
+ssh -n -p 2222 root@127.0.0.1 "sh /tmp/run_ci_suite.sh"
+```
+
+</details>
 
 Expected final summary line:
 
@@ -134,10 +185,11 @@ Expected final summary line:
 
 ### Tested Platforms
 
-| Host OS | Pinned Toolchain / Emulator | Verified Scope |
+| Host OS | Pinned Toolchain / Emulator | Verified Scope & Setup Status |
 |---|---|---|
-| **Linux** (`Fedora 44 x86_64`) | QNX SDP 8.0 (`qcc 12.2.0`), QEMU `10.2.2`, `cmake 4.3` | Full host suite + multi-arch build (`x86_64`, `aarch64le`) + `53/53` QNX target CI + `secpol` |
-| **Windows** (`10/11 x86_64`) | QNX SDP 8.0 (`cmd.exe`), QEMU for Windows | `make qnx`, `make secpol`, VM/SSH, `fault_synth.py` via QNX validator, `50/50` prior CI suite |
+| **Fedora** (`44 x86_64`) | QNX SDP 8.0 (`qcc 12.2.0`), QEMU `10.2.2`, `cmake 4.3` | Full host suite + multi-arch build (`x86_64`, `aarch64le`) + `53/53` QNX target CI + `secpol` |
+| **Ubuntu** (`24.04 LTS x86_64`) | GitHub Actions `ubuntu-24.04` (`gcc`/`clang`, CMake, `cppcheck`, `shellcheck`, `ruff`, `mypy`, `clang-tidy`, `gcovr`, libFuzzer) | Full **Host CI** passes on GitHub Actions; `docs/SETUP.md` includes exact `apt-get` + bridged or no-`sudo` loopback QEMU steps (target VM untested on Ubuntu) |
+| **Windows** (`10/11 x86_64`) | QNX SDP 8.0 (`cmd.exe`), QEMU for Windows | `make qnx`, `make secpol`, VM/SSH, `fault_synth.py` via QNX validator, `50/50` prior CI suite (`make host`/`test-host` requires Linux/WSL2) |
 
 ---
 
