@@ -1107,7 +1107,7 @@ int standin_replay_main(int argc, char **argv) {
             return 1;
         }
         fprintf(stderr,
-                "standin replay: faults loaded (%s, b4: all 5 fault classes active)\n",
+                "standin replay: faults loaded (%s, all 5 fault classes active)\n",
                 fcfg.scenario);
     }
     if (strcmp(timing_arg, "none") != 0) {

@@ -8,7 +8,7 @@
 
 [![Version](https://img.shields.io/badge/Version-0.2.0-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Target CI: 53/53 Linux](https://img.shields.io/badge/Target%20CI-53%2F53%20(Linux)-brightgreen.svg)](#step-3-run-the-full-53-case-ci-suite)
+[![QNX 8.0 Target CI: 53/53](https://img.shields.io/badge/QNX%208.0%20Target%20CI-53%2F53-brightgreen.svg)](#step-3-run-the-full-53-case-ci-suite)
 [![Host CI (Ubuntu 24.04)](https://img.shields.io/badge/Host%20CI-Ubuntu%2024.04-brightgreen.svg)](.github/workflows/ci.yml)
 
 > **License Note (QNX Non-Commercial License, Section 4.6(i)):** Stand-In reports functional outcomes only (`PASS`/`FAIL`, sample counts, error codes, `pidin` state). Trace header timestamps (`wall_start_ns`, `t_delta_ns`) and `--timeout-s` / `delay_ms` / `recover_after_ms` values are metadata and configured parameters, never measured timings.
@@ -23,7 +23,7 @@ Testing `demo_client` against `faults/hang_read3.yaml` (which parks the 3rd `rea
 # Naive client blocks until watchdog stops replay -> FAILS (exit 1):
 $ /tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/hang_read3.yaml \
     --cmd "/tmp/demo_client --naive /dev/sensor0" --eof=error --report /tmp/verify_fail.html --timeout-s 2
-standin replay: faults loaded (demo_hang_on_read_3, b4: all 5 fault classes active)
+standin replay: faults loaded (demo_hang_on_read_3, all 5 fault classes active)
 standin replay: mounted /dev/sensor0 (trace=/tmp/demo_trace.bin, sessions=1, mode=0660)
 demo_client[naive]: read[2] failed errno=19 (No such device)
 standin replay: shutdown requests_served=5 mismatches=0 faults=1 delays=0 unblocks=0 drained=1 stale_pulses=0 vanishes=0 recoveries=0
@@ -32,7 +32,7 @@ standin test: verdict=FAIL scenario=demo_hang_on_read_3 client_exit=1 requests=5
 # Robust client arms TimerTimeout, unblocks with EINTR, and retries -> PASSES (exit 0):
 $ /tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/hang_read3.yaml \
     --cmd "/tmp/demo_client --robust /dev/sensor0" --eof=error --report /tmp/verify_pass.html --timeout-s 5
-standin replay: faults loaded (demo_hang_on_read_3, b4: all 5 fault classes active)
+standin replay: faults loaded (demo_hang_on_read_3, all 5 fault classes active)
 standin replay: mounted /dev/sensor0 (trace=/tmp/demo_trace.bin, sessions=1, mode=0660)
 demo_client[robust]: read[2] retry 1/8 errno=4 (Interrupted function call)
 standin replay: shutdown requests_served=9 mismatches=0 faults=1 delays=0 unblocks=1 drained=0 stale_pulses=0 vanishes=0 recoveries=0
@@ -63,7 +63,9 @@ In QNX Neutrino, a **Resource Manager (`RM`)** is a user-space server handling P
 
 *(Also built: `standin_proxy`, the standalone forwarding-only Resource Manager baseline that `standin record` evolved from — use it when you want transparent forwarding without trace capture.)*
 
-**Where to find the QNX connection in the code:** All QNX 8.0 native code lives under [qnx/](qnx/) (`resmgr_attach`/`resmgr_detach`, `iofunc_*`, `MsgReplyv`/`MsgError`, `SIGEV_PULSE`, `io_unblock`, `TimerTimeout`, `procmgr_ability`, `slog2`) and [secpol/standin.pol](secpol/standin.pol), while [core/](core/) stays portable C11. See the full function-level table in [docs/REFERENCE.md](docs/REFERENCE.md#qnx-api-map).
+### Where Reviewers Find the QNX Connection
+
+All QNX 8.0 native code lives under [qnx/](qnx/) (`resmgr_attach`/`resmgr_detach`, `iofunc_*`, `MsgReplyv`/`MsgError`, `SIGEV_PULSE`, `io_unblock`, `TimerTimeout`, `procmgr_ability`, `slog2`) and [secpol/standin.pol](secpol/standin.pol), while [core/](core/) stays portable C11. See the full function-level table in [docs/REFERENCE.md](docs/REFERENCE.md#qnx-api-map).
 
 ---
 
