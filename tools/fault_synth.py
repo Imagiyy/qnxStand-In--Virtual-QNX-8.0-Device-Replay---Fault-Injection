@@ -422,7 +422,15 @@ def validate_fault_yaml(
     if validator_kind == "host":
         cmd = [validator_bin, "check-faults", "--trace", trace_path, "--faults", str(yaml_path)]
     else:
-        cmd = [validator_bin, "replay", "--trace", trace_path, "--faults", str(yaml_path), "--check-faults"]
+        cmd = [
+            validator_bin,
+            "replay",
+            "--trace",
+            trace_path,
+            "--faults",
+            str(yaml_path),
+            "--check-faults",
+        ]
 
     proc = subprocess.run(cmd, capture_output=True, text=True)
     combined = (proc.stdout or "") + (proc.stderr or "")
@@ -488,7 +496,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--llm",
         action="store_true",
-        help="Optional LLM mode (experimental, untested): external synthesizer via --llm-url or STANDIN_LLM_URL.",
+        help=(
+            "Optional LLM mode (experimental, untested): "
+            "external synthesizer via --llm-url or STANDIN_LLM_URL."
+        ),
     )
     parser.add_argument(
         "--llm-url",
