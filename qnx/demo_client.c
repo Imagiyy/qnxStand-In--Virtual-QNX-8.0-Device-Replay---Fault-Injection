@@ -22,6 +22,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "atomic_stderr.h"
 #include "sensor_proto.h"
 
 typedef enum demo_mode {
@@ -155,9 +156,8 @@ static int run_naive(const char *dev_path, uint32_t nreads) {
             fflush(stdout);
             continue;
         }
-        fprintf(stderr,
-                "demo_client[naive]: read[%u] failed nr=%zd errno=%d (%s)\n",
-                i, nr, err, strerror(err));
+        stderr_linef("demo_client[naive]: read[%u] failed nr=%zd errno=%d (%s)\n",
+                     i, nr, err, strerror(err));
         close(fd);
         return 1;
     }
@@ -239,10 +239,9 @@ static int run_robust(const char *dev_path, uint32_t nreads,
                 }
                 per_read_retries++;
                 total_retries++;
-                fprintf(stderr,
-                        "demo_client[robust]: read[%u] retry %u/%u "
-                        "errno=%d (%s)\n",
-                        i, per_read_retries, max_retries, err, strerror(err));
+                stderr_linef("demo_client[robust]: read[%u] retry %u/%u "
+                             "errno=%d (%s)\n",
+                             i, per_read_retries, max_retries, err, strerror(err));
                 continue;
             }
 
@@ -257,10 +256,9 @@ static int run_robust(const char *dev_path, uint32_t nreads,
                 }
                 per_read_retries++;
                 total_retries++;
-                fprintf(stderr,
-                        "demo_client[robust]: read[%u] vanished/stale "
-                        "errno=%d (%s); reopening %s\n",
-                        i, err, strerror(err), dev_path);
+                stderr_linef("demo_client[robust]: read[%u] vanished/stale "
+                             "errno=%d (%s); reopening %s\n",
+                             i, err, strerror(err), dev_path);
                 close(fd);
                 fd = reopen_device(dev_path, O_RDONLY, reopen_delay_ms,
                                    max_reopen_attempts, 0ULL, false, "robust");
@@ -271,9 +269,8 @@ static int run_robust(const char *dev_path, uint32_t nreads,
                 continue;
             }
 
-            fprintf(stderr,
-                    "demo_client[robust]: read[%u] fatal errno=%d (%s)\n",
-                    i, err, strerror(err));
+            stderr_linef("demo_client[robust]: read[%u] fatal errno=%d (%s)\n",
+                         i, err, strerror(err));
             close(fd);
             return 1;
         }
@@ -417,10 +414,9 @@ static int run_guarded(const char *dev_path, uint32_t nreads,
                 }
                 per_read_retries++;
                 total_retries++;
-                fprintf(stderr,
-                        "demo_client[guarded]: read[%u] retry %u/%u "
-                        "errno=%d (%s)\n",
-                        i, per_read_retries, max_retries, err, strerror(err));
+                stderr_linef("demo_client[guarded]: read[%u] retry %u/%u "
+                             "errno=%d (%s)\n",
+                             i, per_read_retries, max_retries, err, strerror(err));
                 continue;
             }
 
@@ -435,10 +431,9 @@ static int run_guarded(const char *dev_path, uint32_t nreads,
                 }
                 per_read_retries++;
                 total_retries++;
-                fprintf(stderr,
-                        "demo_client[guarded]: read[%u] vanished/stale "
-                        "errno=%d (%s); reopening %s\n",
-                        i, err, strerror(err), dev_path);
+                stderr_linef("demo_client[guarded]: read[%u] vanished/stale "
+                             "errno=%d (%s); reopening %s\n",
+                             i, err, strerror(err), dev_path);
                 close(fd);
                 fd = reopen_device(dev_path, O_RDONLY, reopen_delay_ms,
                                    max_reopen_attempts, timeout_ns,
@@ -450,9 +445,8 @@ static int run_guarded(const char *dev_path, uint32_t nreads,
                 continue;
             }
 
-            fprintf(stderr,
-                    "demo_client[guarded]: read[%u] fatal errno=%d (%s)\n",
-                    i, err, strerror(err));
+            stderr_linef("demo_client[guarded]: read[%u] fatal errno=%d (%s)\n",
+                         i, err, strerror(err));
             close(fd);
             return 1;
         }

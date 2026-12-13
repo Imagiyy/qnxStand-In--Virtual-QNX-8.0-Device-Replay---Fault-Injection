@@ -77,7 +77,7 @@ test-host: section8-check host $(HOST_BINS)
 	python3 tests/host/test_fault_synth.py
 
 $(BUILD_QNX)/standin: qnx/main.c qnx/record.c qnx/replay.c qnx/test.c qnx/fault_glue.c qnx/pending.c \
-                     qnx/fwd_common.h qnx/qnx_log.h \
+                     qnx/fwd_common.h qnx/qnx_log.h qnx/atomic_stderr.h \
                      core/trace.c core/matcher.c core/fault_cfg.c core/fault_engine.c core/report.c \
                      core/trace.h core/matcher.h core/fault_cfg.h core/fault_engine.h core/report.h \
                      include/standin_trace.h include/standin_fault.h include/standin_version.h | $(BUILD_QNX)
@@ -93,7 +93,7 @@ $(BUILD_QNX)/standin_proxy: qnx/standin_proxy.c | $(BUILD_QNX)
 $(BUILD_QNX)/test_client: qnx/test_client.c include/sensor_proto.h | $(BUILD_QNX)
 	$(QCC) $(QNX_CFLAGS) $< $(QNX_LDFLAGS) -o $@
 
-$(BUILD_QNX)/demo_client: qnx/demo_client.c include/sensor_proto.h | $(BUILD_QNX)
+$(BUILD_QNX)/demo_client: qnx/demo_client.c qnx/atomic_stderr.h include/sensor_proto.h | $(BUILD_QNX)
 	$(QCC) $(QNX_CFLAGS) $< $(QNX_LDFLAGS) -o $@
 
 $(BUILD_QNX)/standin_secpol.bin: secpol/standin.pol | $(BUILD_QNX)

@@ -26,6 +26,7 @@ typedef struct replay_ocb replay_ocb_t;
 #include <sys/dispatch.h>
 #include <sys/neutrino.h>
 
+#include "atomic_stderr.h"
 #include "fault_cfg.h"
 #include "fault_engine.h"
 #include "matcher.h"
@@ -739,15 +740,15 @@ static int replay_io_unblock(resmgr_context_t *ctp, io_pulse_t *msg,
                 record_event(sid, TRACE_OP_READ, 0U, 0, 0, true, &fdec,
                              "unblock ignored");
                 if (g_ctx.verbose) {
-                    fprintf(stderr, "standin replay: unblock ignored rcvid=%d\n",
-                            (int)ctp->rcvid);
+                    stderr_linef("standin replay: unblock ignored rcvid=%d\n",
+                                 (int)ctp->rcvid);
                 }
             } else {
                 record_event(sid, TRACE_OP_READ, 0U, -1, EINTR, true, &fdec,
                              "unblocked_eintr");
                 if (g_ctx.verbose) {
-                    fprintf(stderr, "standin replay: unblocked rcvid=%d\n",
-                            (int)ctp->rcvid);
+                    stderr_linef("standin replay: unblocked rcvid=%d\n",
+                                 (int)ctp->rcvid);
                 }
             }
             return _RESMGR_NOREPLY;
@@ -793,12 +794,11 @@ static int replay_vanish_recover_pulse(message_context_t *ctp, int code,
             qnx_log_msg(SLOG2_INFO, "standin replay: recovered %s",
                         g_ctx.mount_path);
             if (g_ctx.verbose) {
-                fprintf(stderr,
-                        "standin replay: recovered %s "
-                        "(sessions=%zu, extra_opens=%s)\n",
-                        g_ctx.mount_path,
-                        matcher_session_count(g_ctx.matcher),
-                        g_ctx.extra_opens_enodev ? "enodev" : "reuse");
+                stderr_linef("standin replay: recovered %s "
+                             "(sessions=%zu, extra_opens=%s)\n",
+                             g_ctx.mount_path,
+                             matcher_session_count(g_ctx.matcher),
+                             g_ctx.extra_opens_enodev ? "enodev" : "reuse");
             }
         } else {
             perror("standin replay: recover resmgr_attach");
@@ -1106,9 +1106,8 @@ int standin_replay_main(int argc, char **argv) {
             replay_cleanup(-1, NULL);
             return 1;
         }
-        fprintf(stderr,
-                "standin replay: faults loaded (%s, all 5 fault classes active)\n",
-                fcfg.scenario);
+        stderr_linef("standin replay: faults loaded (%s, all 5 fault classes active)\n",
+                     fcfg.scenario);
     }
     if (strcmp(timing_arg, "none") != 0) {
         fprintf(stderr,
@@ -1222,10 +1221,9 @@ int standin_replay_main(int argc, char **argv) {
         return 1;
     }
 
-    fprintf(stderr,
-            "standin replay: mounted %s (trace=%s, sessions=%zu, mode=%04o)\n",
-            mount_path, trace_path, matcher_session_count(g_ctx.matcher),
-            (unsigned)dev_mode);
+    stderr_linef("standin replay: mounted %s (trace=%s, sessions=%zu, mode=%04o)\n",
+                 mount_path, trace_path, matcher_session_count(g_ctx.matcher),
+                 (unsigned)dev_mode);
     qnx_log_msg(SLOG2_INFO, "standin replay: mounted %s (trace=%s, sessions=%zu)",
                 mount_path, trace_path, matcher_session_count(g_ctx.matcher));
 
@@ -1264,19 +1262,18 @@ int standin_replay_main(int argc, char **argv) {
     pending_queue_stats(g_ctx.pending_q, &delays_ok, &unblocks, &drained,
                         &stale_pulses);
 
-    fprintf(stderr,
-            "standin replay: shutdown requests_served=%llu mismatches=%zu "
-            "faults=%u delays=%llu unblocks=%llu drained=%llu "
-            "stale_pulses=%llu vanishes=%llu recoveries=%llu\n",
-            (unsigned long long)g_ctx.reqs_served,
-            matcher_total_mismatches(g_ctx.matcher),
-            fault_glue_injected_total(g_ctx.fault_glue),
-            (unsigned long long)delays_ok,
-            (unsigned long long)unblocks,
-            (unsigned long long)drained,
-            (unsigned long long)stale_pulses,
-            (unsigned long long)g_ctx.vanishes,
-            (unsigned long long)g_ctx.recoveries);
+    stderr_linef("standin replay: shutdown requests_served=%llu mismatches=%zu "
+                 "faults=%u delays=%llu unblocks=%llu drained=%llu "
+                 "stale_pulses=%llu vanishes=%llu recoveries=%llu\n",
+                 (unsigned long long)g_ctx.reqs_served,
+                 matcher_total_mismatches(g_ctx.matcher),
+                 fault_glue_injected_total(g_ctx.fault_glue),
+                 (unsigned long long)delays_ok,
+                 (unsigned long long)unblocks,
+                 (unsigned long long)drained,
+                 (unsigned long long)stale_pulses,
+                 (unsigned long long)g_ctx.vanishes,
+                 (unsigned long long)g_ctx.recoveries);
     qnx_log_msg(SLOG2_INFO,
                 "standin replay: shutdown requests=%llu mismatches=%zu faults=%u",
                 (unsigned long long)g_ctx.reqs_served,
