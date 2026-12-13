@@ -967,7 +967,7 @@ static const stats_field_desc_t k_stats_fields[] = {
 
 static void write_sanitized_detail(FILE *fp, const char detail[64]) {
     const char *s = safe_detail(detail);
-    for (size_t i = 0U; s[i] != '\0' && i < 64U; i++) {
+    for (size_t i = 0U; i < 64U && s[i] != '\0'; i++) {
         char ch = s[i];
         if (ch == '\n' || ch == '\r' || ch == '|') {
             ch = ' ';
