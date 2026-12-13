@@ -63,6 +63,8 @@ In QNX Neutrino, a **Resource Manager (`RM`)** is a user-space server handling P
 
 *(Also built: `standin_proxy`, the standalone forwarding-only Resource Manager baseline that `standin record` evolved from — use it when you want transparent forwarding without trace capture.)*
 
+**Where to find the QNX connection in the code:** All QNX 8.0 native code lives under [qnx/](qnx/) (`resmgr_attach`/`resmgr_detach`, `iofunc_*`, `MsgReplyv`/`MsgError`, `SIGEV_PULSE`, `io_unblock`, `TimerTimeout`, `procmgr_ability`, `slog2`) and [secpol/standin.pol](secpol/standin.pol), while [core/](core/) stays portable C11. See the full function-level table in [docs/REFERENCE.md](docs/REFERENCE.md#qnx-api-map).
+
 ---
 
 ## Key Differentiators
