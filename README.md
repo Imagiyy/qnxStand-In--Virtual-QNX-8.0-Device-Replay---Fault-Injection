@@ -8,7 +8,7 @@
 
 [![Version](https://img.shields.io/badge/Version-0.2.0-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![QNX 8.0 Target CI: 53/53](https://img.shields.io/badge/QNX%208.0%20Target%20CI-53%2F53-brightgreen.svg)](#step-3-run-the-full-53-case-ci-suite)
+[![QNX 8.0 Target CI: 53/53](https://img.shields.io/badge/QNX%208.0%20Target%20CI-53%2F53-brightgreen.svg)](#step-3-run-the-full-53-case-ci-suite-terminal-2-host)
 [![Host CI (Ubuntu 24.04)](https://img.shields.io/badge/Host%20CI-Ubuntu%2024.04-brightgreen.svg)](.github/workflows/ci.yml)
 
 > **License Note (QNX Non-Commercial License, Section 4.6(i)):** Stand-In reports functional outcomes only (`PASS`/`FAIL`, sample counts, error codes, `pidin` state). Trace header timestamps (`wall_start_ns`, `t_delta_ns`) and `--timeout-s` / `delay_ms` / `recover_after_ms` values are metadata and configured parameters, never measured timings.
@@ -17,7 +17,7 @@
 
 ## See It in Action (Naive FAIL vs. Robust PASS)
 
-Testing `demo_client` against `faults/hang_read3.yaml` (which parks the 3rd `read()` forever until client unblock or watchdog shutdown):
+Testing `demo_client` against `faults/hang_read3.yaml` (which parks the 3rd `read()` forever until client unblock or watchdog shutdown) inside the QNX VM (**`[QNX]`**, via `ssh` from Terminal 2):
 
 ```text
 # Naive client blocks until watchdog stops replay -> FAILS (exit 1):
@@ -80,12 +80,13 @@ All QNX 8.0 native code lives under [qnx/](qnx/) (`resmgr_attach`/`resmgr_detach
 ## Quickstart (3 Steps)
 
 **Before you start:** You need **QNX SDP 8.0** (`~/qnx800` on Linux, `C:\qnx800` on Windows) and QEMU (`x86_64`).
-- **First-time VM & package setup (Fedora, Ubuntu, Windows):** Install host packages, build/boot your QNX 8.0 QEMU VM, and verify `ssh` using **[docs/SETUP.md](docs/SETUP.md)** (`Option 1` for **Fedora / Ubuntu**, `Option 2` for **Windows**).
-- Make sure your QEMU VM is running and `TARGET_HOST` is set on Linux (or `127.0.0.1:2222` for user-mode QEMU on Linux/Windows) before Step 2.
+- **Two-terminal layout:** **Terminal 1 (`[HOST]`)** runs the QEMU VM serial console — leave it open. **Terminal 2 (`[HOST]`)** runs all clone, build, deploy, and `ssh` commands below (`bash` on Linux, `cmd.exe` on Windows).
+- **First-time VM & package setup (Fedora, Ubuntu, Windows):** Install host packages, build/boot your QNX 8.0 QEMU VM in **Terminal 1**, and verify `ssh` from **Terminal 2** using **[docs/SETUP.md](docs/SETUP.md)** (`Option 1` for **Fedora / Ubuntu**, `Option 2` for **Windows**).
+- Make sure your QEMU VM is running in **Terminal 1** and `TARGET_HOST` is set in **Terminal 2** on Linux (or `127.0.0.1:2222` for user-mode QEMU on Linux/Windows) before Step 2.
 
-### Step 1: Clone and build
+### Step 1: Clone and build (Terminal 2, `[HOST]`)
 
-**Fedora / Ubuntu (`bash` — switch out of `zsh`/`sh` first if needed):**
+**Fedora / Ubuntu (Terminal 2, `bash` — switch out of `zsh`/`sh` first if needed):**
 
 ```sh
 git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
@@ -94,7 +95,7 @@ cd standin-qnx
 make test-host qnx secpol
 ```
 
-**Windows (`cmd.exe` — not PowerShell):**
+**Windows (Terminal 2, `cmd.exe` — not PowerShell):**
 
 ```bat
 call C:\qnx800\qnxsdp-env.bat
@@ -105,9 +106,9 @@ make qnx secpol
 
 *(Note: `make test-host` compiles host ASan/UBSan checks with Linux `gcc`; on Windows, run `make qnx secpol` natively or use WSL2 Ubuntu for `make test-host`.)* For CMake, CTest, CPack tarballs, `find_package(standin)`, `aarch64le`, `pkg-config`, and `make install`, see **[docs/BUILDING.md](docs/BUILDING.md)**.
 
-### Step 2: Run the 1-command target demo (`tests/quickstart.sh`)
+### Step 2: Run the 1-command target demo (`tests/quickstart.sh`) (Terminal 2, `[HOST]`)
 
-Deploys QNX binaries, `sensor_session.bin`, `faults/*.yaml`, and [tests/quickstart.sh](tests/quickstart.sh), then runs the live record, dump, offline replay, and fault demo on your VM:
+Deploys QNX binaries, `sensor_session.bin`, `faults/*.yaml`, and [tests/quickstart.sh](tests/quickstart.sh) from **Terminal 2**, then runs the live record, dump, offline replay, and fault demo on your VM:
 
 ```sh
 # Fedora / Ubuntu (bridged QEMU via mkqnximage --run):
@@ -132,9 +133,9 @@ ssh -n -p %QNX_PORT% root@127.0.0.1 "chmod +x /tmp/standin /tmp/sensor_real /tmp
 
 Expect `seq=0`..`seq=5` (`status=PASS`) from `/dev/sensor_real`, decoded `OPEN`/`READ`/`CLOSE` records from `standin dump`, `IDENTICAL` sample diff against offline `replay`, `naive_rc=1`, and `robust_rc=0`.
 
-### Step 3: Run the full 53-case CI suite
+### Step 3: Run the full 53-case CI suite (Terminal 2, `[HOST]`)
 
-On **Fedora / Ubuntu** (requires `./build/host/standin_host` from Step 1 and `python3`; pass `-P 2222` / `-p 2222` if using loopback `127.0.0.1`):
+On **Fedora / Ubuntu** (Terminal 2, `bash`; requires `./build/host/standin_host` from Step 1 and `python3`; pass `-P 2222` / `-p 2222` if using loopback `127.0.0.1`):
 
 ```sh
 ./build/host/standin_host dump --trace tests/data/sensor_session.bin --json > /tmp/session.jsonl
@@ -197,8 +198,8 @@ Expected final summary line:
 
 ## Use It on Your Own QNX Driver
 
-1. **Record:** `standin record --target /dev/your_driver --mount /dev/your_rec --crc --out /tmp/driver.bin &`, exercise your client, then `slay standin`.
-2. **Discover `DEVCTL` opcodes & payload sizes:** Inspect the recorded sequence with `standin dump`:
+1. **Record (`[QNX]`, inside Terminal 2 VM SSH):** `standin record --target /dev/your_driver --mount /dev/your_rec --crc --out /tmp/driver.bin &`, exercise your client, then `slay standin`.
+2. **Discover `DEVCTL` opcodes & payload sizes (Terminal 2, `[HOST]`):** Inspect the recorded sequence with `standin dump`:
    ```sh
    ./build/host/standin_host dump --trace /tmp/driver.bin
    # trace version=2 endian=1 records=...
@@ -206,7 +207,7 @@ Expected final summary line:
    # #4 DEVCTL ocb=2 arg=0x80140502 ret=0 err=0 in=20 out=0
    ```
    *(If your driver uses `devctl` structs with embedded user-space pointers, see the pointer-marshaling limit in [docs/REFERENCE.md](docs/REFERENCE.md#scope--limitations).)*
-3. **Author or synthesize faults:** Run `tools/fault_synth.py` (deterministic trace-aware rule synthesis; optional `--llm` mode is experimental and untested) or write a YAML spec targeting exact `op`/`dcmd`/`ocb` selectors:
+3. **Author or synthesize faults (Terminal 2, `[HOST]`):** Run `tools/fault_synth.py` (deterministic trace-aware rule synthesis; optional `--llm` mode is experimental and untested) or write a YAML spec targeting exact `op`/`dcmd`/`ocb` selectors:
    ```yaml
    scenario: "sensor_corrupt_and_vanish"   # Suite name in HTML/JSON/JUnit reports
    seed: 1                                 # Deterministic mask seed
@@ -224,7 +225,7 @@ Expected final summary line:
        action: vanish
        recover_after_ms: 500
    ```
-4. **Gate CI with `--junit`:** Run `standin test --trace /tmp/driver.bin --faults spec.yaml --mount /dev/your_driver --cmd "/path/to/app /dev/your_driver" --forbid-substr "FATAL" --junit /tmp/junit.xml`.
+4. **Gate CI with `--junit` (`[QNX]`, inside Terminal 2 VM SSH):** Run `standin test --trace /tmp/driver.bin --faults spec.yaml --mount /dev/your_driver --cmd "/path/to/app /dev/your_driver" --forbid-substr "FATAL" --junit /tmp/junit.xml`.
 
 ---
 
