@@ -25,8 +25,8 @@ $ /tmp/standin test --trace /tmp/demo_trace.bin --faults /tmp/faults/hang_read3.
     --cmd "/tmp/demo_client --naive /dev/sensor0" --eof=error --report /tmp/verify_fail.html --timeout-s 2
 standin replay: faults loaded (demo_hang_on_read_3, all 5 fault classes active)
 standin replay: mounted /dev/sensor0 (trace=/tmp/demo_trace.bin, sessions=1, mode=0660)
-demo_client[naive]: read[2] failed errno=19 (No such device)
 standin replay: shutdown requests_served=5 mismatches=0 faults=1 delays=0 unblocks=0 drained=1 stale_pulses=0 vanishes=0 recoveries=0
+demo_client[naive]: read[2] failed nr=-1 errno=19 (No such device)
 standin test: verdict=FAIL scenario=demo_hang_on_read_3 client_exit=1 requests=5 mismatches=0 faults=1 unblocks=0 drained=1 pending_remaining=0 report=/tmp/verify_fail.html reason=watchdog timeout reached (replay drained ENODEV); require_unblock=true but unblocks=0
 
 # Robust client arms TimerTimeout, unblocks with EINTR, and retries -> PASSES (exit 0):

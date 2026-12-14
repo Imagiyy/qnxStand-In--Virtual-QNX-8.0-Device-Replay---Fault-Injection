@@ -54,6 +54,7 @@ qcc -V 2>&1 | head -n 4
 One-time VM image creation (**Terminal 1**, `bash`, skip if `~/qnx_target/output/ifs.bin` exists):
 
 ```sh
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
 [ -f ~/.ssh/id_ed25519.pub ] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
 . ~/qnx800/qnxsdp-env.sh
 mkdir -p ~/qnx_target && cd ~/qnx_target
@@ -133,13 +134,17 @@ make secpol
 python3 tools/fault_synth.py --input /tmp/session.jsonl \
   --trace tests/data/sensor_session.bin --out-dir /tmp/synth_faults
 
-# Method A (bridged, port 22):
+# Method A (bridged, port 22): deploy, run quickstart demo & full 53-case CI suite
 make deploy QNX_IP="${TARGET_HOST}"
 scp -O /tmp/synth_faults/*.yaml "root@${SCP_HOST}:/tmp/synth_faults/"
+ssh "root@${TARGET_HOST}" "sh /tmp/quickstart.sh"
+ssh "root@${TARGET_HOST}" "sh /tmp/run_ci_suite.sh"
 
-# Or Method B (loopback, port 2222):
+# Or Method B (loopback, port 2222): deploy, run quickstart demo & full 53-case CI suite
 # make deploy QNX_IP=127.0.0.1 QNX_PORT=2222
 # scp -O -P 2222 /tmp/synth_faults/*.yaml root@127.0.0.1:/tmp/synth_faults/
+# ssh -p 2222 root@127.0.0.1 "sh /tmp/quickstart.sh"
+# ssh -p 2222 root@127.0.0.1 "sh /tmp/run_ci_suite.sh"
 ```
 
 ---
@@ -231,13 +236,25 @@ Take a cold VM snapshot before pushing a policy (`secpolpush` is runtime-only; r
 **Push & Verify (Terminal 2: `[HOST]` -> `[QNX]`):**
 
 ```sh
-# Linux [HOST] (Terminal 2, bash):
+# Linux [HOST] — Method A (bridged, port 22):
 scp -O build/qnx/standin_secpol.bin "$QNX_TARGET/x86_64/bin/secpolpush" "root@${SCP_HOST}:/tmp/"
 ssh "root@${TARGET_HOST}"
+
+# Or Linux [HOST] — Method B (loopback, port 2222):
+# scp -O -P 2222 build/qnx/standin_secpol.bin "$QNX_TARGET/x86_64/bin/secpolpush" root@127.0.0.1:/tmp/
+# ssh -p 2222 root@127.0.0.1
+```
+
+```bat
+REM Or Windows [HOST] (Terminal 2, cmd.exe, loopback port 2222):
+set QNX_PORT=2222
+scp -O -P %QNX_PORT% build/qnx/standin_secpol.bin "%QNX_TARGET%/x86_64/bin/secpolpush" root@127.0.0.1:/tmp/
+ssh -p %QNX_PORT% root@127.0.0.1
 ```
 
 ```sh
-# Inside [QNX] (Terminal 2, inside the VM SSH session):
+# Inside [QNX] (Terminal 2, inside the VM SSH session; requires /tmp/demo_trace.bin from run_ci_suite.sh or /tmp/quickstart_out/demo_trace.bin from quickstart.sh):
+[ -f /tmp/demo_trace.bin ] || cp /tmp/quickstart_out/demo_trace.bin /tmp/demo_trace.bin
 ln -sPf /tmp/standin_secpol.bin /proc/boot/secpol.bin
 /tmp/secpolpush /tmp/standin_secpol.bin
 secpol -Q          # prints: policy id:1
