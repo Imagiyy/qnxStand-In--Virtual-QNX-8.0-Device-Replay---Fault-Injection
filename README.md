@@ -190,9 +190,9 @@ Expected final summary line:
 
 | Host OS | Pinned Toolchain / Emulator | Verified Scope & Setup Status |
 |---|---|---|
-| **Fedora** (`44 x86_64`) | QNX SDP 8.0 (`qcc 12.2.0`), QEMU `10.2.2`, `cmake 4.3` | Full host suite + multi-arch build (`x86_64`, `aarch64le`) + `53/53` QNX target CI + `secpol` |
-| **Ubuntu** (`24.04 LTS x86_64`) | GitHub Actions `ubuntu-24.04` (`gcc`/`clang`, CMake, `cppcheck`, `shellcheck`, `ruff`, `mypy`, `clang-tidy`, `gcovr`, libFuzzer) | Full **Host CI** passes on GitHub Actions; `docs/SETUP.md` includes exact `apt-get` + bridged or no-`sudo` loopback QEMU steps (target VM untested on Ubuntu) |
-| **Windows** (`10/11 x86_64`) | QNX SDP 8.0 (`cmd.exe`), QEMU for Windows | `make qnx`, `make secpol`, VM/SSH, `fault_synth.py` via QNX validator, `50/50` prior CI suite (`make host`/`test-host` requires Linux/WSL2) |
+| **Fedora** (`44 x86_64`) | QNX SDP 8.0 (`qcc 12.2.0`), QEMU `10.2.2`, `cmake 4.3` | Full host suite + multi-arch build (`x86_64`, `aarch64le`) + `quickstart.sh` + `53/53` QNX target CI + `secpol` |
+| **Ubuntu** (`24.04 LTS x86_64`) | GitHub Actions `ubuntu-24.04` (`gcc`/`clang`, CMake, `cppcheck`, `shellcheck`, `ruff`, `mypy`, `clang-tidy`, `gcovr`, libFuzzer) | Full **Host CI** passes on GitHub Actions; target VM build + suite confirmed on Ubuntu (`docs/SETUP.md` includes `apt-get` + bridged/loopback QEMU steps) |
+| **Windows** (`10/11 x86_64`) | QNX SDP 8.0 (`cmd.exe`), QEMU for Windows | `make qnx`, `make secpol`, VM/SSH, `fault_synth.py` via QNX validator, `quickstart.sh`, and `53/53` QNX target CI (`make host`/`test-host` requires Linux/WSL2) |
 
 ---
 
