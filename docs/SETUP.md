@@ -51,7 +51,7 @@ qcc -V 2>&1 | head -n 4
 
 ### 2. Build & Boot the QNX 8.0 QEMU VM
 
-One-time VM image creation (skip if `~/qnx_target/output/ifs.bin` exists):
+One-time VM image creation (**Terminal 1**, `bash`, skip if `~/qnx_target/output/ifs.bin` exists):
 
 ```sh
 [ -f ~/.ssh/id_ed25519.pub ] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
@@ -117,7 +117,7 @@ SCP_HOST="127.0.0.1"
 ssh -p 2222 "root@${TARGET_HOST}" "uname -a"
 ```
 
-### 4. Clone, Build, Synthesize & Deploy
+### 4. Clone, Build, Synthesize & Deploy (Terminal 2, `[HOST]`, `bash`)
 
 ```sh
 git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
@@ -146,7 +146,7 @@ scp -O /tmp/synth_faults/*.yaml "root@${SCP_HOST}:/tmp/synth_faults/"
 
 ## Option 2: Windows Host (`Windows 10/11 x86_64` — Local Port Forwarding)
 
-### 1. Prerequisites (`cmd.exe`)
+### 1. Prerequisites (Terminal 1 or Terminal 2, `cmd.exe`, `[HOST]`)
 
 - `git`, OpenSSH Client, Python 3 (`python`), QEMU for Windows (`winget install -e --id SoftwareFreedomConservancy.QEMU`), and QNX SDP 8.0 at `C:\qnx800`. *(Host ASan/UBSan tests — `make host` and `make test-host` — require Linux or WSL2 Ubuntu.)*
 
@@ -169,14 +169,14 @@ set "SSH_PUB=%USERPROFILE:\=/%/.ssh/id_ed25519.pub"
 mkqnximage --type=qemu --arch=x86_64 --ssh-ident="%SSH_PUB%" --build
 ```
 
-Launch QEMU directly with `rng-builtin` and loopback SSH forwarding (`127.0.0.1:2222` -> `22`):
+Launch QEMU directly in **Terminal 1** (`cmd.exe`, `[HOST]` — **leave Terminal 1 open**) with `rng-builtin` and loopback SSH forwarding (`127.0.0.1:2222` -> `22`):
 
 ```bat
 cd /d C:\qnx_target
 "C:\Program Files\qemu\qemu-system-x86_64.exe" -smp 2 -cpu max -m 1G -drive file=output/disk-qemu.vmdk,if=ide,id=drv0 -kernel output/ifs.bin -nographic -serial mon:stdio -object rng-builtin,id=rng0 -device virtio-rng-pci,rng=rng0 -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=net0
 ```
 
-Pin SSH cipher once in `%USERPROFILE%\.ssh\config` (avoids `Corrupted MAC on input` under software emulation):
+Open **Terminal 2** (`cmd.exe`, `[HOST]`), pin the SSH cipher once in `%USERPROFILE%\.ssh\config` (avoids `Corrupted MAC on input` under software emulation), and verify SSH:
 
 ```bat
 if not exist "%USERPROFILE%\.ssh" mkdir "%USERPROFILE%\.ssh"
@@ -193,7 +193,7 @@ set QNX_PORT=2222
 ssh -p %QNX_PORT% root@127.0.0.1 "uname -a"
 ```
 
-### 3. Clone, Build, Synthesize & Deploy (`cmd.exe`)
+### 3. Clone, Build, Synthesize & Deploy (Terminal 2, `cmd.exe`, `[HOST]`)
 
 ```bat
 call C:\qnx800\qnxsdp-env.bat
@@ -225,19 +225,19 @@ ssh -n -p %QNX_PORT% root@127.0.0.1 "sh /tmp/run_ci_suite.sh"
 Take a cold VM snapshot before pushing a policy (`secpolpush` is runtime-only; rebooting clears it).
 
 **Snapshot (`[HOST]`):**
-- Linux: `cd ~/qnx_target && mkqnximage --stop && cp -a output output_snapshot && mkqnximage --run`
-- Windows: stop QEMU (`Ctrl-A`, `X`), `cd /d C:\qnx_target && xcopy /E /I output output_snapshot`, then restart QEMU.
+- Linux: in **Terminal 2**, `cd ~/qnx_target && mkqnximage --stop && cp -a output output_snapshot`, then restart in **Terminal 1** with `mkqnximage --run`.
+- Windows: stop QEMU in **Terminal 1** (`Ctrl-A`, `X`), snapshot in **Terminal 2** (`cd /d C:\qnx_target && xcopy /E /I output output_snapshot`), then restart QEMU in **Terminal 1**.
 
-**Push & Verify (`[HOST]` -> `[QNX]`):**
+**Push & Verify (Terminal 2: `[HOST]` -> `[QNX]`):**
 
 ```sh
-# Linux [HOST]:
+# Linux [HOST] (Terminal 2, bash):
 scp -O build/qnx/standin_secpol.bin "$QNX_TARGET/x86_64/bin/secpolpush" "root@${SCP_HOST}:/tmp/"
 ssh "root@${TARGET_HOST}"
 ```
 
 ```sh
-# Inside [QNX]:
+# Inside [QNX] (Terminal 2, inside the VM SSH session):
 ln -sPf /tmp/standin_secpol.bin /proc/boot/secpol.bin
 /tmp/secpolpush /tmp/standin_secpol.bin
 secpol -Q          # prints: policy id:1

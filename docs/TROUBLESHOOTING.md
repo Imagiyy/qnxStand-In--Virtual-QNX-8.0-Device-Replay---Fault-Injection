@@ -12,7 +12,7 @@
 | Pasted commands skipped after `ssh` in `cmd.exe` (Windows) | Pass `-n` (`ssh -n -p %QNX_PORT% ...`) on non-interactive `ssh` calls |
 | `OSError: [WinError 193]` when running `fault_synth.py` on Windows | Pass `--validator build\qnx_validator.bat --validator-mode replay` per [docs/SETUP.md](SETUP.md) |
 | `REPLY-blocked process detected in pidin` showing `io-sock` or `dhcpcd` on Windows QEMU | Transient QNX networking IPC snapshot caught under software-emulated QEMU; verify zero `standin`/`demo_client`/`test_client`/`sensor_real` processes remain (current `tests/run_ci_suite.sh` filters `io-sock`, `dhcpcd`, and `io-usb-otg`) |
-| `slay: command not found` or `/tmp/sensor_real: No such file` | You typed a `[QNX]` command on your laptop; `ssh` into the VM first |
+| `slay: command not found` or `/tmp/sensor_real: No such file` | You typed a `[QNX]` command on your laptop (`[HOST]`); `ssh` into the VM from **Terminal 2** first |
 | `Usage: make deploy QNX_IP=<target-ip>` (Linux) | `TARGET_HOST` is empty in your current shell; set it per [docs/SETUP.md](SETUP.md) |
 | `ssh` hangs or `No route to host` (Linux) | Re-check `ifconfig` and `ip link`; for IPv4 AutoIP run `sudo ip route replace <ip>/32 dev <bridge>` |
 | `Connection refused` on Windows `ssh -p 2222` | Confirm QEMU booted (`Startup complete`) and `ifconfig` shows `vtnet0` `10.0.2.15` |

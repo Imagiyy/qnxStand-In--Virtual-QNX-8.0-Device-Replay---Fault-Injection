@@ -16,6 +16,8 @@ Stand-In separates **Host CI** (Linux portability/sanitizers, running on standar
 
 ## Runnable Shell CI Script (Boot VM → Test → JUnit Gate)
 
+Run on a single **`[HOST]`** terminal or CI runner (`bash`/`sh`) — this script boots QEMU headless (`mkqnximage --run=-h`) and tears it down on exit, so no separate Terminal 1 console is needed.
+
 ```sh
 #!/bin/sh
 set -eu

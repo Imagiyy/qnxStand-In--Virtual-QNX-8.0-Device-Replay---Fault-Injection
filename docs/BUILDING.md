@@ -2,7 +2,7 @@
 
 ## Quick Makefile Targets
 
-Source your QNX SDP 8.0 environment first (`bash` on Linux: `. ~/qnx800/qnxsdp-env.sh`; `cmd.exe` on Windows: `call C:\qnx800\qnxsdp-env.bat`):
+Run these commands on **`[HOST]` (Terminal 2)** after sourcing your QNX SDP 8.0 environment (`bash` on Linux: `. ~/qnx800/qnxsdp-env.sh`; `cmd.exe` on Windows: `call C:\qnx800\qnxsdp-env.bat`). If targeting a QEMU VM, keep the VM running in **Terminal 1**.
 
 | Command | Output / Purpose |
 |---|---|

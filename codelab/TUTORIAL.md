@@ -105,7 +105,7 @@ QNX noname 8.0.0 <build-timestamp> x86pc x86_64
 
 Clone the repository (if you do not already have it), confirm you are inside `standin-qnx` (`pwd && ls`), run the host tests (`make test-host`), cross-compile all QNX x86_64 binaries (`qcc -Vgcc_ntox86_64 -Wall -Wextra -Werror -O2`), and deploy binaries, `tests/data/sensor_session.bin`, `tests/run_ci_suite.sh`, and `faults/*.yaml` to `/tmp/` on QEMU via `make deploy` (handles both IPv4 and IPv6 `QNX_IP` values):
 
-**Command:**
+**Command** (Terminal 2, `[HOST]` in `bash`):
 
 ```sh
 git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
@@ -143,7 +143,7 @@ Followed by `100%` transfer lines for `standin`, `sensor_real`, `standin_proxy`,
 
 Start the reference QNX Resource Manager `sensor_real` on `/dev/sensor_real` and read 6 deterministic samples with `demo_client --naive`.
 
-**Command:**
+**Command** (Terminal 2, `[HOST]` in `bash`):
 
 ```sh
 ssh "root@${TARGET_HOST}" "
@@ -176,7 +176,7 @@ demo_client: path=naive completed=6/6 status=PASS
 
 Place `standin record` in front of `/dev/sensor_real`, expose `/dev/sensor_rec`, run `demo_client --naive /dev/sensor_rec`, stop `standin` cleanly so the trace header updates, and inspect `/tmp/demo_trace.bin` with `standin dump`.
 
-**Command:**
+**Command** (Terminal 2, `[HOST]` in `bash`):
 
 ```sh
 ssh "root@${TARGET_HOST}" "
@@ -222,7 +222,7 @@ trace version=1 endian=1 records=8 wall_start_ns=<timestamp>
 
 Terminate `sensor_real`, confirm `/dev/sensor_real` no longer exists, start `standin replay` on `/dev/sensor0`, run `demo_client --naive /dev/sensor0`, and diff the sample lines against Step 2's direct driver output.
 
-**Command:**
+**Command** (Terminal 2, `[HOST]` in `bash`):
 
 ```sh
 ssh "root@${TARGET_HOST}" "
@@ -268,7 +268,7 @@ Run `standin test` with [hang_read3.yaml](../faults/hang_read3.yaml) (`hang` on 
 1. `demo_client --naive` blocks indefinitely until `standin test`'s watchdog fires -> exit `1` (`FAIL`).
 2. `demo_client --robust` uses `TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_REPLY, ...)` -> kernel fires `io_unblock` -> receives `EINTR` (`errno=4`), retries `read[2]`, and completes all 6 reads -> exit `0` (`PASS`).
 
-**Command:**
+**Command** (Terminal 2, `[HOST]` in `bash`):
 
 ```sh
 ssh "root@${TARGET_HOST}" "
@@ -285,7 +285,7 @@ echo \"robust_test_rc=\$?\"
 "
 ```
 
-Copy both HTML reports to `/tmp/` on your Linux host and open them:
+Copy both HTML reports to `/tmp/` on your Linux host and open them (**Terminal 2**, `[HOST]` in `bash`):
 
 ```sh
 scp -O "root@${SCP_HOST}:/tmp/pass.html" "root@${SCP_HOST}:/tmp/fail.html" /tmp/
@@ -336,7 +336,7 @@ On your Linux host, build the portable host CLI (`standin_host`), dump [sensor_s
 > [!NOTE]
 > In its default mode, `tools/fault_synth.py` is **deterministic, rule-based heuristic trace analysis** labeled `"trace-aware fault synthesis"` — **not AI**. Every candidate YAML is validated with `--check-faults` before being accepted. Optional `--llm` mode is **experimental and untested** against a live endpoint.
 
-**Command:**
+**Command** (Terminal 2, `[HOST]` in `bash`):
 
 ```sh
 make host
@@ -386,7 +386,7 @@ scp -O /tmp/synth_faults/*.yaml "root@${SCP_HOST}:/tmp/synth_faults/"
 
 Ensure both **Step 1** (`make deploy`) and **Step 6** (`tools/fault_synth.py` + `scp` to `/tmp/synth_faults/`) have been run first — all four synthesized YAML scenarios record `FAIL` if missing. Execute the POSIX `sh` target verification suite. It runs `slay -f` cleanup, executes every `standin test` case, the `devc-ser8250` serial record/replay check, and `--check-faults` on every YAML file, verifies zero leftover processes and zero unexpected `REPLY`-blocked threads via `pidin` after each case, and writes HTML/JSON reports under `/tmp/ci_reports/`.
 
-**Command:**
+**Command** (Terminal 2, `[HOST]` in `bash`):
 
 ```sh
 ssh "root@${TARGET_HOST}" "sh /tmp/run_ci_suite.sh"
@@ -470,7 +470,7 @@ Compile [standin.pol](../secpol/standin.pol) on the host and push it strictly **
 > 1. **Never skip the cold snapshot (`Step 0`)** and **never bake an untested policy into `ifs.bin`**; runtime `secpolpush` resets back to `policy id:0` on reboot. (If you take a fresh snapshot and restart with `mkqnximage --run`, re-check `ifconfig` on the VM console and update `TARGET_HOST` / `SCP_HOST` in Terminal 2 if the address changed.)
 > 2. **Keep your current SSH shell (or serial console) open AND test a second SSH login immediately after `secpolpush`:** QNX `sshd` uses privilege separation (`sshd-auth`) and opens channels for incoming logins. An existing SSH session can appear healthy while **new** SSH logins fail unless the policy preserves `default` privileges (`derive_type default privsep default;`, `allow_attach default /...;`, `allow_link default /...;` in [standin.pol](../secpol/standin.pol)).
 
-**Command (compile, push, verify `policy id:1` and second SSH login):**
+**Command (Terminal 2, `[HOST]` in `bash` — compile, push, verify `policy id:1` and second SSH login):**
 
 ```sh
 . ~/qnx800/qnxsdp-env.sh
@@ -488,7 +488,7 @@ secpol -Q
 ssh "root@${TARGET_HOST}" "id"
 ```
 
-**Verify confined behavior (`standin_t` attach check, `standin_denied_t` `EPERM`, `standin_client_t` allow, and confined `standin test`):**
+**Verify confined behavior (Terminal 2, `[HOST]` in `bash` -> `[QNX]`):**
 
 ```sh
 ssh "root@${TARGET_HOST}" "
@@ -548,7 +548,7 @@ demo_client: path=naive completed=6/6 status=PASS
 
 ## Step 9: Catch Silent Corrupt & Stale Passes with Output Contracts (`--forbid-substr`, `--expect-substr`)
 
-A naive client that accepts bit-flipped, zeroed, or stale data and exits `0` would pass a naive exit-code check. Use `standin test` output contracts (`--expect-substr`, `--forbid-substr`, `--expect-golden`) with `--guard-validate` to enforce payload integrity:
+A naive client that accepts bit-flipped, zeroed, or stale data and exits `0` would pass a naive exit-code check. Use `standin test` output contracts (`--expect-substr`, `--forbid-substr`, `--expect-golden`) with `--guard-validate` to enforce payload integrity (**`[QNX]`**, inside Terminal 2 VM SSH via `ssh "root@${TARGET_HOST}"`):
 
 ```sh
 # 1. Naive client exits 0 with corrupt negative ch0 -> caught by --forbid-substr (rc=1, CONTRACT_VIOLATION):
@@ -567,7 +567,7 @@ A naive client that accepts bit-flipped, zeroed, or stale data and exits `0` wou
 
 ## Step 10: Survive Uncooperative Hangs (`ignore_unblock: true` + `--isolated`)
 
-When a QNX Resource Manager ignores `_PULSE_CODE_UNBLOCK` ([hang_uncoop_read3.yaml](../faults/hang_uncoop_read3.yaml)), `TimerTimeout()` cannot unblock a wedged thread, and even `exit(0)` or `SIGKILL` leaves the process alive until the server replies. `demo_client --isolated` runs blocking I/O in a detached worker process, prints `safety=SAFE_STATE`, and exits `0` on a bounded deadline while `standin test` drains `replay` before reaping:
+When a QNX Resource Manager ignores `_PULSE_CODE_UNBLOCK` ([hang_uncoop_read3.yaml](../faults/hang_uncoop_read3.yaml)), `TimerTimeout()` cannot unblock a wedged thread, and even `exit(0)` or `SIGKILL` leaves the process alive until the server replies. `demo_client --isolated` runs blocking I/O in a detached worker process, prints `safety=SAFE_STATE`, and exits `0` on a bounded deadline while `standin test` drains `replay` before reaping (**`[QNX]`**, inside Terminal 2 VM SSH):
 
 ```sh
 # --robust hits watchdog TIMEOUT (rc=1); --isolated reaches SAFE_STATE (rc=0):
@@ -580,7 +580,7 @@ When a QNX Resource Manager ignores `_PULSE_CODE_UNBLOCK` ([hang_uncoop_read3.ya
 
 ## Step 11: Fault-Inject a Stock QNX Driver (`devc-ser8250`, `--serial`)
 
-Record `OPEN`, `DEVCTL` (`tcgetattr`/`tcsetattr`), `WRITE`, and `CLOSE` from a spare `devc-ser8250` instance (creates `/dev/ser3` if `/dev/ser2` already exists from boot, or `/dev/ser2` otherwise; no `read()` is exercised on serial because QEMU's 16550A emulation does not loop transmitted bytes back to RX under `DCMD_CHR_SERCTL`), kill only that spare driver PID so `/dev/ser1` console stays alive and the recorded path is gone, and inject faults (`DEVCTL` `errno`, `WRITE` `hang`, `WRITE` `vanish`):
+Record `OPEN`, `DEVCTL` (`tcgetattr`/`tcsetattr`), `WRITE`, and `CLOSE` from a spare `devc-ser8250` instance (creates `/dev/ser3` if `/dev/ser2` already exists from boot, or `/dev/ser2` otherwise; no `read()` is exercised on serial because QEMU's 16550A emulation does not loop transmitted bytes back to RX under `DCMD_CHR_SERCTL`), kill only that spare driver PID so `/dev/ser1` console stays alive and the recorded path is gone, and inject faults (`DEVCTL` `errno`, `WRITE` `hang`, `WRITE` `vanish`) (**`[QNX]`**, inside Terminal 2 VM SSH):
 
 ```sh
 devc-ser8250 -u2 2f8,3 &
