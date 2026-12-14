@@ -108,7 +108,7 @@ Clone the repository (if you do not already have it), confirm you are inside `st
 **Command** (Terminal 2, `[HOST]` in `bash`):
 
 ```sh
-git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
+if [ -d standin-qnx ]; then git -C standin-qnx pull --ff-only origin main; else git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx; fi
 cd standin-qnx
 pwd && ls
 . ~/qnx800/qnxsdp-env.sh

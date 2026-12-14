@@ -89,7 +89,7 @@ All QNX 8.0 native code lives under [qnx/](qnx/) (`resmgr_attach`/`resmgr_detach
 **Fedora / Ubuntu (Terminal 2, `bash` — switch out of `zsh`/`sh` first if needed):**
 
 ```sh
-git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
+if [ -d standin-qnx ]; then git -C standin-qnx pull --ff-only origin main; else git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx; fi
 cd standin-qnx
 . ~/qnx800/qnxsdp-env.sh
 make test-host qnx secpol
@@ -99,7 +99,7 @@ make test-host qnx secpol
 
 ```bat
 call C:\qnx800\qnxsdp-env.bat
-git clone -c core.autocrlf=input https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
+if not exist standin-qnx (git clone -c core.autocrlf=input https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx) else (git -C standin-qnx pull --ff-only origin main)
 cd /d standin-qnx
 make qnx secpol
 ```

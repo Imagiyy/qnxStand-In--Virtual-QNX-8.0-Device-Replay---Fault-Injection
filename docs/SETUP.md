@@ -120,7 +120,7 @@ ssh -p 2222 "root@${TARGET_HOST}" "uname -a"
 ### 4. Clone, Build, Synthesize & Deploy (Terminal 2, `[HOST]`, `bash`)
 
 ```sh
-git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx
+if [ -d standin-qnx ]; then git -C standin-qnx pull --ff-only origin main; else git clone https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git standin-qnx; fi
 cd standin-qnx
 pwd && ls
 . ~/qnx800/qnxsdp-env.sh
@@ -197,7 +197,7 @@ ssh -p %QNX_PORT% root@127.0.0.1 "uname -a"
 
 ```bat
 call C:\qnx800\qnxsdp-env.bat
-if not exist standin-qnx git clone -c core.autocrlf=input "https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git" standin-qnx
+if not exist standin-qnx (git clone -c core.autocrlf=input "https://github.com/Imagiyy/qnxStand-In--Virtual-QNX-8.0-Device-Replay---Fault-Injection.git" standin-qnx) else (git -C standin-qnx pull --ff-only origin main)
 cd /d standin-qnx
 make qnx
 make secpol
