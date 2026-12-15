@@ -4,5 +4,6 @@ tools/__pycache__/
 
 __pycache__/
 *.pyc
+*.mp4
 Fedora.mp4
 Windows.mp4
